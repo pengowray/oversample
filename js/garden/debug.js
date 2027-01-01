@@ -282,9 +282,9 @@ export class Debug {
       if (e.soft || t > s || t < s - LAST_S) continue
       mono = e.side === null
       if (mono) continue
-      const r = 1.5 + 2 * clamp(sal)
+      const r = 1 + 1.5 * clamp(sal)
       c.fillStyle = css(e.b.dye)
-      c.fillRect((t - s + LAST_S) / LAST_S * w - r, q.y + r + (q.h - 2 * r) * (1 + e.side) / 2 - r, 2 * r, 2 * r)
+      c.fillRect(clamp((t - s + LAST_S) / LAST_S * w - r, 0, w - 2 * r), q.y + r + (q.h - 2 * r) * (1 + e.side) / 2 - r, 2 * r, 2 * r)
       if (!last || t > last[0]) last = [t, e.side]
     }
     if (!last || mono) return [false, mono ? 'Mono' : '']

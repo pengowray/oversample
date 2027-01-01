@@ -186,7 +186,9 @@ impl ForVideo {
         let piece_of = |s: Span| s.start / (PIECE_S as u64 * u64::from(sound.key.rate));
 
         let share = |done| progress(done * beds.len() as f64);
-        for (s, bed) in pieces::<Beds>(state, sound, beds, wanted, &share).await {
+        let heard = focus.recording_as_heard();
+        let heard = heard.as_ref().unwrap_or(sound);
+        for (s, bed) in pieces::<Beds>(state, heard, beds, wanted, &share).await {
             give_bed(&self.film, piece_of(s) as u32, &bed);
         }
         let before = beds.len() as f64;

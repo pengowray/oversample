@@ -214,7 +214,10 @@ fn shown_now(
         focus = Focus::at(state, Why::Rest, at)?;
     }
     let slow = slow(state, focus.key.rate);
-    let before = before.filter(|b| b.focus.sound() == focus.clone().slowed(slow).sound());
+    let before = before.filter(|b| {
+        b.focus.in_stereo == focus.in_stereo
+            && b.focus.sound() == focus.clone().slowed(slow).sound()
+    });
     let view_s = focus.at_s + focus.view_offset_s;
     let stays = |b: &&Shown| match focus.why {
         Why::Pointer => {
@@ -246,6 +249,8 @@ fn shown_now(
 #[derive(Clone, PartialEq)]
 struct Near {
     sound: Sound,
+    /// The same for its levels ([`Focus::recording_as_heard`]).
+    heard: Sound,
     slow: u32,
     from: u64,
     now: u64,
@@ -259,6 +264,7 @@ impl Near {
         let down = |s: f64| focus.sample((s / piece).floor() * piece);
         Some(Self {
             sound,
+            heard: focus.recording_as_heard()?,
             slow: focus.slow,
             from: down(focus.at_s - BEFORE_S),
             now: down(focus.at_s),
@@ -269,7 +275,7 @@ impl Near {
 
 /// Gives the script what it is missing of the sound around `at_s` that there is.
 fn give(garden: &Garden, focus: &Focus, with_model: bool) {
-    let Some(sound) = focus.recording() else {
+    let (Some(sound), Some(heard)) = (focus.recording(), focus.recording_as_heard()) else {
         // Live: all of the newest window.
         if let Some(window) = moments::newest_who(focus.key).filter(|_| with_model) {
             for m in window..window + V3_STEPS as u32 {
@@ -294,7 +300,7 @@ fn give(garden: &Garden, focus: &Focus, with_model: bool) {
         if from >= sound.total {
             continue;
         }
-        let Some((_, bed)) = crate::measure::stored::<Beds>(&sound, &(), (from, from + 1))
+        let Some((_, bed)) = crate::measure::stored::<Beds>(&heard, &(), (from, from + 1))
             .and_then(|all| all.into_iter().next())
         else {
             continue;
@@ -601,7 +607,7 @@ pub(super) fn GardenBox(frame: Frame) -> impl IntoView {
     // The levels and starts, measured before they are needed. Only the store is read.
     crate::measure::ahead::<Beds>(state, move || {
         near.get().map(|n| StripWanted {
-            sound: n.sound,
+            sound: n.heard,
             settings: (),
             view: (n.now, n.to),
             before: n.now - n.from,
@@ -685,7 +691,8 @@ pub(super) fn GardenBox(frame: Frame) -> impl IntoView {
                 }
                 *garden.borrow_mut() = Some(g.clone());
                 let still = Cell::new((-1.0, 0.0));
-                let mut sound = None::<SoundId>;
+                // With whether it is heard in stereo.
+                let mut sound = None::<(SoundId, bool)>;
                 let mut hearing = None::<Hearing>;
                 // What it showed when it went out of sight, where nothing is measured for it.
                 let mut left = None::<Shown>;
@@ -721,7 +728,7 @@ pub(super) fn GardenBox(frame: Frame) -> impl IntoView {
                         }
                         continue;
                     }
-                    let id = m.focus.sound();
+                    let id = (m.focus.sound(), m.focus.in_stereo);
                     if live {
                         let same = sound.as_ref() == Some(&id);
                         let on = hearing.as_mut().filter(|_| same);

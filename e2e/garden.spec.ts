@@ -335,17 +335,30 @@ test.describe("garden", () => {
       const { scene } = (window as any).__oversample_garden.g;
       const { D, events } = scene.sound;
       return {
-        sides: events.filter((e: any) => !e[2].soft && e[0] + D.base > 1).map((e: any) => [e[0] + D.base, e[2].side]),
+        // Where the notes begin. The click at the end of a note can count as a start too.
+        sides: events
+          .map((e: any) => [e[0] + D.base, e[2].side])
+          .filter(([t]: number[]) => t > 1 && Math.abs(t - Math.round(t * 2) / 2) < 0.03),
         glints: scene.glints.o.count,
       };
     });
     expect(glints).toBeGreaterThan(0);
     expect(sides.length).toBeGreaterThan(6);
     for (const [t, side] of sides) {
-      const left = Math.floor((t + 0.05) * 2) % 2 === 0;
+      const left = Math.round(t * 2) % 2 === 0;
       expect(left ? -side : side, `the note at ${t} s`).toBeGreaterThan(0.6);
     }
     await page.screenshot({ path: "test-results/garden-stereo.png" });
+    // Heard in mono, it has no sides.
+    await page.keyboard.press("Escape");
+    await page.locator(".ch-btn").click();
+    await page.locator(".layer-panel button", { hasText: "Mono (L+R)" }).click();
+    const mono = () =>
+      page.evaluate(() => {
+        const events: any[] = (window as any).__oversample_garden.g.scene.sound.events;
+        return events.length > 0 && events.every((e) => e[2].side === null);
+      });
+    await expect.poll(mono, { timeout: 60_000 }).toBe(true);
     expect(errors).toEqual([]);
   });
 

@@ -194,24 +194,30 @@ test.describe("live listen", () => {
     test.setTimeout(120_000);
     await page.addInitScript(() => localStorage.setItem("oversample_pip_garden", "true"));
     await listenInStereo(page, false);
-    // How many starts are at the left and at the right, and how many have no side.
-    const starts = () =>
+    // How many hundredths of a second are heard at the left and at the right, of those so far.
+    // In mono the bursts of noise are one steady noise.
+    const heard = () =>
       page.evaluate(() => {
-        const events: any[] = (window as any).__oversample_garden?.g.scene?.sound?.events ?? [];
-        const sides = events.filter((e) => !e[2].soft).map((e) => e[2].side);
-        const count = (f: (side: number | null) => boolean) => sides.filter(f).length;
-        return {
-          left: count((v) => v !== null && v < -0.6),
-          right: count((v) => v !== null && v > 0.6),
-          mono: count((v) => v === null),
-        };
+        const follow = (window as any).__oversample_garden?.g.scene?.sound;
+        const count = { left: 0, right: 0, mono: 0 };
+        if (!follow?.D) return count;
+        const { side } = follow.D, rows = 96, held = side.length / rows;
+        for (let t = 0; t < follow.end * 4; t++) {
+          let sum = 0;
+          for (let r = 0; r < rows; r++) sum += side[r * held + t] / rows;
+          if (sum === 0) count.mono++;
+          else if (sum < 30) count.left++;
+          else if (sum > 225) count.right++;
+        }
+        return count;
       });
-    await expect.poll(async () => (await starts()).mono, { timeout: 60_000 }).toBeGreaterThan(1);
+    await expect.poll(async () => (await heard()).mono, { timeout: 60_000 }).toBeGreaterThan(100);
+    expect(await heard()).toMatchObject({ left: 0, right: 0 });
     await page.locator(".mic-options-btn").first().click();
     await page.locator('select:has(option[value="stereo"])').first().selectOption("stereo");
     await page.keyboard.press("Escape");
-    await expect.poll(async () => (await starts()).left, { timeout: 30_000 }).toBeGreaterThan(1);
-    await expect.poll(async () => (await starts()).right, { timeout: 30_000 }).toBeGreaterThan(1);
+    await expect.poll(async () => (await heard()).left, { timeout: 30_000 }).toBeGreaterThan(20);
+    await expect.poll(async () => (await heard()).right, { timeout: 30_000 }).toBeGreaterThan(20);
   });
 
   test("Channels setting is remembered after a reload", async ({ page }) => {

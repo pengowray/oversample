@@ -39,8 +39,10 @@ export class Glints {
 
   // `top`: the loudest level lately. `swell`: how high the water is at a place. `calm`: less
   // light while one source stands out. `cam`: the camera, which looks at `to`.
+  // The small number is for a moment right at the start of a 1/25 s: `s` counts from `D.base`, and
+  // is a little less or more with another base.
   draw(D, s, top, sun, swell, calm, cam, to) {
-    const {level, side} = D, M = this.o.instanceMatrix, P = M.array, L = this.light.array, last = Math.min(T - 1, Math.floor(s * FPS)), first = Math.round(D.base * FPS)
+    const {level, side} = D, M = this.o.instanceMatrix, P = M.array, L = this.light.array, last = Math.min(T - 1, Math.floor(s * FPS + 1e-3)), first = Math.round(D.base * FPS)
     // Away from the view, and to its right.
     const ax = to.x - cam.position.x, az = to.z - cam.position.z, d = Math.hypot(ax, az), fx = ax / d, fz = az / d, half = Math.tan(cam.fov / 2 * Math.PI / 180) * cam.aspect * WIDE
     this.dye.copy(sun)
@@ -48,7 +50,7 @@ export class Glints {
     for (let t = Math.max(0, last - MOMENTS + 1); t <= last; t++) {
       const age = s - t / FPS
       if (age >= LIFE_S) continue
-      const fade = (1 - Math.exp(-(age + .02) * 60)) * Math.exp(-age * 5) * clamp((LIFE_S - age) * 8)
+      const fade = (1 - Math.exp(-(Math.max(0, age) + .02) * 60)) * Math.exp(-age * 5) * clamp((LIFE_S - age) * 8)
       for (let r = 0; r < ROWS; r++) {
         const at = k => level[clamp(k, 0, ROWS - 1) * T + t] / top, own = at(r)
         if (own < .35) continue
