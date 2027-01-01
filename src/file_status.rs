@@ -43,6 +43,29 @@ pub fn shown_unsaved(state: AppState, file: &LoadedFile, live_entry: Option<u64>
     file.status == FileStatus::Unsaved && !(state.is_tauri && live_entry == Some(file.id))
 }
 
+/// The unsaved recording that the browser's banner offers to download: the open file, or
+/// while the live mic is open, the newest recording. Monitor goes on after a recording, so
+/// the live mic takes the recording's place in the views. Tracked.
+pub fn offered_download(state: AppState) -> Option<u64> {
+    if state.is_tauri {
+        return None;
+    }
+    let open = state.library.current_index().get()?;
+    let id = state.library.files().with(|files| {
+        let open = files.get(open)?;
+        let offered = if open.status.is_mic_only() {
+            files.iter().rev().find(|file| {
+                file.status == FileStatus::Unsaved && file.closing.is_none()
+            })?
+        } else {
+            open
+        };
+        (offered.status == FileStatus::Unsaved).then_some(offered.id)
+    })?;
+    // The heading or the file list shows its upload to Google Drive.
+    (!crate::components::recording_uploads::is_kept_in_drive(state, id)).then_some(id)
+}
+
 /// Whether `file` has a Download button: a recording of the browser. One that was
 /// downloaded keeps it, because the browser doesn't say whether the user cancelled the
 /// download.

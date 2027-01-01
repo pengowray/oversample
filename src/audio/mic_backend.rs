@@ -73,6 +73,8 @@ use web::{close_web, open_web, WEB_MIC};
 thread_local! {
     /// The Channels setting the open mic was opened with.
     static OPENED_CHANNEL_MODE: std::cell::Cell<ChannelMode> = const { std::cell::Cell::new(ChannelMode::Mono) };
+    /// "Max sample rate" and "Max bit depth" when the open mic was opened.
+    static OPENED_LIMITS: std::cell::Cell<(u32, u16)> = const { std::cell::Cell::new((0, 0)) };
     /// The USB channel pick the open mic was opened with.
     static OPENED_CHANNEL_PICK: RefCell<crate::state::ChannelPick> = RefCell::new(Default::default());
 }
@@ -103,6 +105,11 @@ pub enum StopResult {
     NoSound,
     /// An error occurred while stopping.
     Error(String),
+}
+
+/// "Max sample rate" and "Max bit depth" in the Mic menu. 0: Auto.
+fn mic_limits(state: &AppState) -> (u32, u16) {
+    (state.mic.max_sample_rate().get_untracked(), state.mic.max_bit_depth().get_untracked())
 }
 
 /// How [`MicBackend::open`] ended.
@@ -161,6 +168,7 @@ impl MicBackend {
     pub async fn open(&self, state: &AppState) -> Opened {
         let stops = stop_count();
         let channel_mode = state.mic.channel_mode().get_untracked();
+        let limits = mic_limits(state);
         let opened = match self {
             MicBackend::Browser => open_web(state).await,
             MicBackend::Cpal => open_cpal(state).await,
@@ -178,14 +186,15 @@ impl MicBackend {
             return Opened::No;
         }
         OPENED_CHANNEL_MODE.with(|m| m.set(channel_mode));
+        OPENED_LIMITS.set(limits);
         // Opening sets the device name the pick is saved under.
         let channel_pick = crate::state::current_channel_pick(state);
         OPENED_CHANNEL_PICK.with(|c| *c.borrow_mut() = channel_pick);
         Opened::Yes
     }
 
-    /// Closes the mic and opens it again, for a changed Channels setting. The caller holds
-    /// a [`Turn`].
+    /// Closes the mic and opens it again, for a changed format. The caller holds a
+    /// [`Turn`].
     pub async fn reopen(&self, state: &AppState) -> Opened {
         let stops = stop_count();
         self.close(state).await;
@@ -195,14 +204,15 @@ impl MicBackend {
         self.open(state).await
     }
 
-    /// Whether the Channels setting (or a USB device's channel pick) has changed
-    /// since this mic was opened. The channels are fixed when the mic opens, so a
-    /// change needs a reopen.
-    pub fn channel_mode_changed(&self, state: &AppState) -> bool {
+    /// Whether the Channels setting (or a USB device's channel pick), "Max sample rate" or
+    /// "Max bit depth" has changed since this mic was opened. They are fixed when the mic
+    /// opens, so a change needs a reopen.
+    pub fn format_changed(&self, state: &AppState) -> bool {
         OPENED_CHANNEL_MODE.with(|m| m.get()) != state.mic.channel_mode().get_untracked()
             || (matches!(self, MicBackend::RawUsb | MicBackend::Cpal)
-                && OPENED_CHANNEL_PICK
-                    .with(|c| *c.borrow() != crate::state::current_channel_pick(state)))
+                && (OPENED_LIMITS.get() != mic_limits(state)
+                    || OPENED_CHANNEL_PICK
+                        .with(|c| *c.borrow() != crate::state::current_channel_pick(state))))
     }
 
     /// Close the mic unconditionally. The caller holds a [`Turn`].

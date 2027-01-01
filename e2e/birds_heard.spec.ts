@@ -327,6 +327,10 @@ for (const method of ["BirdNET+ V3.0", "Birds and bats"]) {
     await expect(inBox(HEARS.right)).toBeVisible({ timeout: 40_000 });
     await page.waitForTimeout(3000);
     await page.locator(".stop-btn").click();
+    // Monitor goes on after the recording.
+    await expect(page.locator(".stop-btn")).toHaveAttribute("title", /monitoring/i);
+    await page.locator(".stop-btn").click();
+    await page.locator(".file-item", { hasText: "batcap_" }).click();
     await expect.poll(async () => (await status(page)).results.length, { timeout: 30_000 }).toBe(1);
     expect(asked.filter((a) => a === "analyse")).toEqual([]);
     await expect(inBox(HEARS.right)).toBeVisible();

@@ -36,7 +36,7 @@ use crate::record_to::AtStop;
 use crate::state::store_fields::*;
 use crate::state::{AppState, MicAcquisitionState, MicBackend, MicPendingAction, MicStrategy};
 use leptos::prelude::*;
-use recording::{do_stop_recording, recording_off, stop_and_save};
+use recording::{do_stop_recording, recording_off, stop_and_save, JustStopped};
 use service::start_foreground_service;
 use starts::{end_starts, EndedBy, Start};
 use steps::do_start_recording;
@@ -110,9 +110,11 @@ async fn listen_to_recording(state: &AppState, on: bool) {
     backend.set_listening(state, on).await;
 }
 
-/// Start listening with the given backend (mic already open). `opens`: the live entry
-/// becomes the open file.
-async fn do_start_listening(state: &AppState, backend: MicBackend, opens: bool) {
+/// Start listening with the given backend (mic already open). `after`: the recording after
+/// which Monitor goes on. The live entry then gets the recording's sound settings, and
+/// becomes the open file only in place of the recording.
+async fn do_start_listening(state: &AppState, backend: MicBackend, after: Option<JustStopped>) {
+    let opens = after.as_ref().is_none_or(|recording| recording.is_open(state));
     if opens {
         // Reset frequency display so the waterfall shows the full mic range
         // (not a zoomed range from a previously-open high-SR file).
@@ -171,6 +173,11 @@ async fn do_start_listening(state: &AppState, backend: MicBackend, opens: bool) 
     } else {
         start_live_listening(state, sr, opens)
     };
+
+    if let Some(recording) = after {
+        // Before the Effect that reads the settings of a file that opens.
+        recording.give_settings(state, file_idx);
+    }
 
     spawn_live_processing_loop(*state, file_idx, sr);
     spawn_smooth_scroll_animation(*state);
@@ -326,6 +333,12 @@ pub async fn stop_live(state: &AppState) {
 /// Whether [`cancel_starts_and_stop`] has anything to do.
 pub(crate) fn mic_in_use_or_starting(state: &AppState) -> bool {
     untrack(|| state.sound_in() || start_under_way(state))
+}
+
+/// The user plays a recording while the one before is saved: Monitor, which waits for the
+/// save and would stop the playback, does not start again.
+pub(crate) fn play_pressed(state: &AppState) {
+    end_starts(state, EndedBy::PlayPressed);
 }
 
 /// Escape: [`stop_all`], and what waits to start doesn't.

@@ -1059,11 +1059,16 @@ test.describe("a save that takes minutes, in the apps", () => {
     await page.waitForTimeout(secs * 1000);
   }
 
+  /** Records, with Monitor off after it: the recording stays the open file. */
   async function recordsNow(page: Page) {
     await page.keyboard.press("r");
     await expect
       .poll(async () => (await snap(page)).recording, { timeout: 15_000 })
       .toBe(true);
+    await page.keyboard.press("l");
+    await expect.poll(() => listening(page)).toBe(true);
+    await page.keyboard.press("l");
+    await expect.poll(() => listening(page)).toBe(false);
   }
 
   /** Where the saved recording starts in the live view's seconds, and its
@@ -1902,8 +1907,10 @@ test.describe("in the browser", () => {
     const during = await annotates(page, 0.75, 0.85);
     await page.keyboard.press("r");
     await expect.poll(async () => (await snap(page)).recording).toBe(false);
-    await expect.poll(async () => (await liveSnap(page)).liveViewShown, { timeout: 10_000 }).toBe(false);
+    // Monitor goes on in an entry of its own.
+    await expect.poll(async () => (await snap(page)).currentFile).toContain("Live mic");
     await page.locator(".file-item", { hasText: "batcap_" }).click();
+    await expect.poll(async () => (await liveSnap(page)).liveViewShown, { timeout: 10_000 }).toBe(false);
     const length = (await snap(page)).duration;
     sameTimes(await regionsOf(page), [[inFile(during.timeStart, origin, length), inFile(during.timeEnd, origin, length)]]);
   });

@@ -2065,17 +2065,10 @@ fn MainArea() -> impl IntoView {
                                 style:display=move || if state.viewmode.clean_view().get() { "none" } else { "" }
                             >
                                 // Unsaved recording banner (web only)
-                                {move || {
-                                    if state.is_tauri { return None; }
-                                    let files = state.library.files().get();
-                                    let idx = state.library.current_index().get()?;
-                                    let file = files.get(idx)?;
-                                    if file.status != FileStatus::Unsaved { return None; }
-                                    // The heading shows its upload to Google Drive.
-                                    if crate::components::recording_uploads::heading_upload(state).is_some() {
-                                        return None;
-                                    }
-                                    let file_id = file.id;
+                                {
+                                let offered = Memo::new(move |_| crate::file_status::offered_download(state));
+                                move || {
+                                    let file_id = offered.get()?;
                                     Some(view! {
                                         <div
                                             class="unsaved-banner"

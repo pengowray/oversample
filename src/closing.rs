@@ -162,6 +162,10 @@ pub fn close(state: AppState, file_id: u64, by_key: bool) {
     STOPPING.with_borrow_mut(|ids| ids.push(file_id));
     leptos::task::spawn_local(async move {
         if state.recording_now_untracked() {
+            if state.monitor_waits_untracked() {
+                // Monitor would start again in a new entry.
+                crate::live_state::set_hearing(&state, false);
+            }
             crate::audio::microphone::toggle_record(&state).await;
         } else if state.hearing_live_untracked() {
             // This takes the entry out of the list.

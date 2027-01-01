@@ -18,7 +18,6 @@ pub mod video;
 pub(crate) use drawing::part_row;
 pub use pulse::PulseMark;
 
-use crate::file_status::FileStatus;
 use crate::pip::place::{Corner, Rect};
 use crate::pip::PipBox;
 use crate::state::store_fields::*;
@@ -113,17 +112,7 @@ pub fn PipLayer() -> impl IntoView {
     let on = move |b: PipBox| open.get() && b.shown(state);
     let any = Memo::new(move |_| PipBox::ALL.into_iter().any(on));
     // The browser's "Unsaved recording" banner is at the top of the view.
-    let banner = Memo::new(move |_| {
-        !state.is_tauri
-            && state.library.files().with(|files| {
-                state
-                    .library
-                    .current_index()
-                    .get()
-                    .and_then(|i| files.get(i))
-                    .is_some_and(|f| f.status == FileStatus::Unsaved)
-            })
-    });
+    let banner = Memo::new(move |_| crate::file_status::offered_download(state).is_some());
     view! {
         <div
             class="pip-layer"

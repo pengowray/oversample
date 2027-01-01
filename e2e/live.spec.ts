@@ -476,6 +476,7 @@ test("Monitor goes on after a recording that was started from it", async ({ page
   for (const n of [0, 1]) {
     await page.locator(".file-item", { hasText: "batcap_" }).nth(n).click();
     await expect(page.locator(".play-main-btn")).toBeEnabled();
+    await expect.poll(async () => (await snapshot(page)).duration).toBeGreaterThan(1);
   }
 });
 

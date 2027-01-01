@@ -44,8 +44,8 @@ async fn acquire_mic(state: &AppState, start: &Start) -> Option<MicBackend> {
     // close or save ends first.
     let _turn = if only_asks { None } else { Some(start.turn().await?) };
     if let Some(backend) = open::ready_mic(state) {
-        let ready = !open::channels_changed(state, backend)
-            || start.wait(open::reopen_for_channels(state, backend)).await?;
+        let ready = !open::format_changed(state, backend)
+            || start.wait(open::reopen_for_format(state, backend)).await?;
         return ready.then_some(backend);
     }
     let strategy = if only_asks {
@@ -114,7 +114,7 @@ pub(super) async fn listen(state: &AppState, start: Start, after: Option<JustSto
         warn_if_te_for_live(state);
     }
     // No check: it is the last step.
-    do_start_listening(state, backend, after.is_none_or(|it| it.is_open(state))).await;
+    do_start_listening(state, backend, after).await;
 }
 
 /// Opens the mic, unless it is open, and starts a recording.

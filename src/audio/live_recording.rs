@@ -1509,17 +1509,22 @@ pub(crate) fn spawn_live_processing_loop(state: AppState, file_index: usize, sam
 
 /// Spawns a requestAnimationFrame loop that smoothly interpolates
 /// `scroll_offset` toward `mic_recording_target_scroll` for waterfall scrolling.
-/// Automatically stops when recording and listening both end.
+/// Automatically stops when recording and listening both end, or a new live session
+/// begins (`spawn_live_processing_loop`, which the caller runs first), which has its own.
 pub(crate) fn spawn_smooth_scroll_animation(state: AppState) {
     use std::cell::RefCell;
     use std::rc::Rc;
 
     let cb: Rc<RefCell<Option<Closure<dyn FnMut()>>>> = Rc::new(RefCell::new(None));
     let cb_clone = cb.clone();
+    let gen = state.mic.processing_gen().get_untracked();
 
     *cb.borrow_mut() = Some(Closure::new(move || {
         if !state.recording_now_untracked() && !state.hearing_live_untracked() {
             // Neither recording nor listening — exit the animation loop
+            return;
+        }
+        if state.mic.processing_gen().get_untracked() != gen {
             return;
         }
         // If the user is panning (or just released a pan within the grace

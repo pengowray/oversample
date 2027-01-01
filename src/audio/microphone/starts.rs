@@ -32,11 +32,15 @@ pub struct StartOf {
     ended: Option<EndedBy>,
     /// It waits for its turn behind a recording that is being saved.
     after_save: bool,
+    /// Monitor starts again after a recording, without a press.
+    by_itself: bool,
 }
 
 /// Why starts end. When a start is ended twice, the later one in this list stays.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum EndedBy {
+    /// The user plays a recording. Ends only a Monitor that starts by itself.
+    PlayPressed,
     /// The user turned Monitor off. The mic stays open.
     MonitorOff,
     /// The user cancelled the recording alone, because Monitor is on or starting.
@@ -51,6 +55,7 @@ pub(super) enum EndedBy {
 impl EndedBy {
     fn ends(self, start: &StartOf) -> bool {
         match self {
+            EndedBy::PlayPressed => start.by_itself,
             EndedBy::MonitorOff => start.action == MicPendingAction::Listen,
             EndedBy::RecordCancelled => start.action == MicPendingAction::Record,
             EndedBy::MicStopped => !start.in_choice,
@@ -91,6 +96,13 @@ impl Start {
         Self::new(state, action, false)
     }
 
+    /// Monitor, which was on before a recording and starts again after it.
+    pub(super) fn monitor_again(state: &AppState) -> Option<Self> {
+        let start = Self::new(state, MicPendingAction::Listen, false)?;
+        change_start(state, start.number, |start| start.by_itself = true);
+        Some(start)
+    }
+
     /// As [`Self::press`], for an action that waited for the choice of a mic. Call
     /// [`Self::choice_is_over`] when what the mic can do has been read.
     pub(super) fn after_choice(state: &AppState, action: MicPendingAction) -> Option<Self> {
@@ -113,6 +125,7 @@ impl Start {
             in_choice,
             ended: None,
             after_save: false,
+            by_itself: false,
         };
         state.mic.starts_under_way().update(|starts| starts.push(start));
         let state = *state;
@@ -262,6 +275,7 @@ mod tests {
             in_choice: false,
             ended: None,
             after_save: false,
+            by_itself: false,
         }
     }
 
@@ -285,6 +299,18 @@ mod tests {
             assert!(!ended(of(Listen), EndedBy::RecordCancelled));
             assert!(!ended(of(Arm), EndedBy::RecordCancelled));
         }
+    }
+
+    #[test]
+    fn play_ends_only_a_monitor_that_starts_by_itself() {
+        for action in [Listen, Record, Arm] {
+            assert!(!ended(start(action), EndedBy::PlayPressed));
+        }
+        let again = StartOf { by_itself: true, ..start(Listen) };
+        for by in [EndedBy::PlayPressed, EndedBy::MonitorOff, EndedBy::MicStopped] {
+            assert!(ended(again, by));
+        }
+        assert!(!ended(again, EndedBy::RecordCancelled));
     }
 
     #[test]

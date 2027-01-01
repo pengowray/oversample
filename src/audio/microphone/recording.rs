@@ -11,7 +11,7 @@ use crate::audio::mic_backend::{self, StopResult};
 use crate::live_state::Origin;
 use crate::record_to::AtStop;
 use crate::state::store_fields::*;
-use crate::state::{AppState, MicBackend, MicPendingAction};
+use crate::state::{AppState, FileSettings, FocusSnapshot, MicBackend, MicPendingAction};
 use leptos::prelude::*;
 
 /// Where the recording that has just started has its first sample in the live
@@ -220,22 +220,59 @@ fn handle_stop_result(
 }
 
 /// The entry of a recording that has just stopped, for Monitor, which goes on after it.
-#[derive(Clone, Copy)]
 pub(super) struct JustStopped {
     entry: Option<u64>,
     /// It was the open file at the stop.
     was_open: bool,
+    /// Its gain, filters and noise settings at the stop, and its HFR band.
+    settings: FileSettings,
+    focus: Option<FocusSnapshot>,
 }
 
 impl JustStopped {
     /// Call it before the stop.
     fn now(state: &AppState) -> Self {
-        Self { entry: state.live_entry_untracked(), was_open: state.mic_shown_untracked() }
+        let entry = state.live_entry_untracked();
+        let was_open = state.mic_shown_untracked();
+        // The open file's settings are in the app's state, and those of the others in the
+        // file list.
+        let (settings, focus) = if was_open {
+            let focus = state.viewmode.focus_stack().with_untracked(|stack| FocusSnapshot {
+                user_range: stack.user_range(),
+                overrides: Vec::new(),
+                before_peak: stack.before_peak().cloned(),
+            });
+            (FileSettings::from_state(state), Some(focus))
+        } else {
+            let file = entry.and_then(|id| state.file_idx_for_id(id));
+            let settings = state.library.files().with_untracked(|files| {
+                file.and_then(|idx| files.get(idx)).map(|file| file.settings.clone())
+            });
+            let focus = state.library.per_file_view().with_untracked(|views| {
+                entry.and_then(|id| views.get(&id)).and_then(|view| view.focus.clone())
+            });
+            (settings.unwrap_or_default(), focus)
+        };
+        Self { entry, was_open, settings, focus }
+    }
+
+    /// Gives the live entry at `idx` the recording's settings, so that Monitor sounds as
+    /// before.
+    pub(super) fn give_settings(self, state: &AppState, idx: usize) {
+        let Some(id) = state.file_id_at(idx) else { return };
+        state.library.files().update(|files| {
+            if let Some(file) = files.get_mut(idx) {
+                file.settings = self.settings;
+            }
+        });
+        state.library.per_file_view().update(|views| {
+            views.entry(id).or_default().focus = self.focus;
+        });
     }
 
     /// Whether it is still the open file. The live entry then opens in its place. Another
     /// file that the user has opened stays open.
-    pub(super) fn is_open(self, state: &AppState) -> bool {
+    pub(super) fn is_open(&self, state: &AppState) -> bool {
         let open = state.current_file_id();
         // An entry without any sound is removed, and the one beside it opens.
         let removed = self.entry.is_none_or(|id| state.file_idx_for_id(id).is_none());
@@ -253,7 +290,7 @@ pub(super) async fn do_stop_recording(state: &AppState, backend: MicBackend, at_
     let stops = mic_backend::stop_count();
     let was_listening = state.hearing_live_untracked();
     let monitor_waits = state.monitor_waits_untracked();
-    let recording = JustStopped::now(state);
+    let mut recording = (was_listening || monitor_waits).then(|| JustStopped::now(state));
     let stopping = recording_off(state, at_stop);
 
     // Until this returns: Monitor or Record pressed while the recording is saved
@@ -261,7 +298,7 @@ pub(super) async fn do_stop_recording(state: &AppState, backend: MicBackend, at_
     let turn = mic_backend::queue_turn(state);
     if monitor_waits {
         // As a press of Monitor now. In the apps it waits for the save.
-        if let Some(start) = Start::press(state, MicPendingAction::Listen) {
+        if let (Some(start), Some(recording)) = (Start::monitor_again(state), recording.take()) {
             let state = *state;
             wasm_bindgen_futures::spawn_local(async move {
                 steps::listen(&state, start, Some(recording)).await;
@@ -281,7 +318,7 @@ pub(super) async fn do_stop_recording(state: &AppState, backend: MicBackend, at_
         // and leaves listening "on" but with no live file or waterfall. Kick
         // off a fresh listen session to restore the live visualization.
         // (do_start_listening re-issues the foreground service as "listening".)
-        do_start_listening(state, backend, recording.is_open(state)).await;
+        do_start_listening(state, backend, recording).await;
     } else {
         // In the browser, Monitor or Record may have started meanwhile. In the apps they
         // wait for this turn.

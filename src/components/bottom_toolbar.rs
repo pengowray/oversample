@@ -501,6 +501,7 @@ pub fn MicFormat() -> impl IntoView {
                     on:change=move |ev| {
                         if let Ok(val) = leptos::prelude::event_target_value(&ev).parse::<u16>() {
                             state.mic.max_bit_depth().set(val);
+                            restart_native_listening(state);
                         }
                     }
                 >
@@ -572,6 +573,13 @@ pub(super) fn restart_listening(state: AppState) {
     }
 }
 
+/// [`restart_listening`], for a setting that the browser's mics don't use.
+fn restart_native_listening(state: AppState) {
+    if matches!(state.mic.backend().get_untracked(), Some(MicBackend::Cpal | MicBackend::RawUsb)) {
+        restart_listening(state);
+    }
+}
+
 /// The rates the Max sample rate list offers when the chosen mic's are not
 /// known (no native mic listed yet, Direct USB, the browser).
 const DEFAULT_MAX_RATES: [u32; 7] = oversample_ipc::mic::COMMON_RATES;
@@ -602,6 +610,7 @@ fn MaxSampleRateSelect() -> impl IntoView {
     let on_change = move |ev: leptos::ev::Event| {
         if let Ok(val) = leptos::prelude::event_target_value(&ev).parse::<u32>() {
             state.mic.max_sample_rate().set(val);
+            restart_native_listening(state);
         }
     };
     move || {

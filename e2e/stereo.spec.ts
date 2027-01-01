@@ -318,6 +318,9 @@ test.describe("recording", () => {
     expect(saved.leftOnly).toBeGreaterThan(0);
     expect(saved.rightOnly).toBeGreaterThan(0);
 
+    // Monitor goes on after the recording.
+    await page.locator(".listen-btn").click();
+    await page.locator(".file-item", { hasText: "batcap_" }).click();
     await selectMode(page, "1:1");
     await clearTap(page);
     await page.keyboard.press("Space");
