@@ -7953,6 +7953,15 @@ a.open-link-btn {
     background: rgba(200, 150, 0, 0.95);
 }
 
+/* A finger needs more than the 20 px of the banner. */
+@media (pointer: coarse) {
+    .unsaved-banner::after {
+        content: "";
+        position: absolute;
+        inset: -12px -8px;
+    }
+}
+
 /* Debug-build banner — only rendered when cfg!(debug_assertions) is true at
    compile time. Pinned to bottom-center of the viewport so it overlays whatever
    view is active without stealing toolbar space. Striking yellow/black stripes
