@@ -276,7 +276,8 @@ test("Shift+drag to the side spins the 3D picture, which then swings back", asyn
   // A quarter of a turn, with the small drift up and down of a hand.
   await page.mouse.move(middle.x + 257, middle.y + 20, { steps: 8 });
   await expect(spinning(page)).toHaveCount(1);
-  // All of the surface is inside the view, and the labels for its usual place are hidden.
+  // Now the frequencies go across the view, and they don't fill it. The labels for the
+  // surface's usual place are hidden.
   await expect.poll(() => edges(page)).toEqual({ left: false, right: false });
   await expect(labels).toHaveCSS("opacity", "0");
   // It stays turned for as long as the button is down.
@@ -301,6 +302,148 @@ test("Shift+drag to the side spins the 3D picture, which then swings back", asyn
   await expect(spinning(page)).toHaveCount(0);
   await page.mouse.up();
   await page.keyboard.up("Shift");
+  expect(errors).toEqual([]);
+});
+
+/** How far a mark's yellow line is from the middle of the screenshot `png`, in px. */
+async function yellowFromMiddle(page: Page, png: Buffer) {
+  return page.evaluate(async (b64) => {
+    const img = new Image();
+    img.src = `data:image/png;base64,${b64}`;
+    await img.decode();
+    const c = document.createElement("canvas");
+    [c.width, c.height] = [img.width, img.height];
+    const ctx = c.getContext("2d")!;
+    ctx.drawImage(img, 0, 0);
+    const d = ctx.getImageData(0, 0, c.width, c.height).data;
+    let near = Infinity;
+    for (let i = 0; i < d.length / 4; i++) {
+      if (d[4 * i] < 190 || d[4 * i + 1] < 130 || d[4 * i + 2] > 120) continue;
+      near = Math.min(near, Math.hypot((i % c.width) - c.width / 2, Math.floor(i / c.width) - c.height / 2));
+    }
+    return near;
+  }, png.toString("base64"));
+}
+
+test("the 3D picture spins around the point where the drag began", async ({ page }) => {
+  test.setTimeout(120_000);
+  const { errors } = await openScrolled(page);
+  const box = (await surface(page).boundingBox())!;
+  await page.locator(".tool-combo-btn").click();
+  await page.locator(".layer-panel button", { hasText: "Selection" }).click();
+  for (const [x, y] of [[0.25, 0.75], [0.7, 0.3]]) {
+    const at = { x: Math.round(box.x + box.width * x), y: Math.round(box.y + box.height * y) };
+    // A mark's line through the point: it is set at the start of the selection.
+    await page.mouse.move(at.x, at.y);
+    await page.mouse.down();
+    await page.mouse.move(at.x + 60, at.y + 40, { steps: 3 });
+    await page.mouse.up();
+    await page.keyboard.press("m");
+    const around = { x: at.x - 40, y: at.y - 40, width: 80, height: 80 };
+    const line = async () => yellowFromMiddle(page, await page.screenshot({ clip: around }));
+    await expect.poll(line).toBeLessThan(4);
+    await page.mouse.move(at.x, at.y);
+    await page.keyboard.down("Shift");
+    await page.mouse.down();
+    // The line lies across the view after a quarter of a turn, and still goes through the
+    // point, also with the surface leaning.
+    for (const [dx, dy] of [[257, 0], [-120, 40]]) {
+      await page.mouse.move(at.x + dx, at.y + dy, { steps: 5 });
+      await expect.poll(line, { message: `${x}, ${y}, moved by ${dx}, ${dy}` }).toBeLessThan(4);
+    }
+    await page.mouse.up();
+    await page.keyboard.up("Shift");
+    await expect(spinning(page)).toHaveCount(0);
+  }
+  expect(errors).toEqual([]);
+});
+
+test("the 3D picture stays as it is when it is grabbed while it swings back", async ({ page }) => {
+  test.setTimeout(120_000);
+  const { errors, middle, rest } = await openScrolled(page);
+  // The page's clock for the spring can be stopped.
+  await page.evaluate(() => {
+    const now = performance.now.bind(performance);
+    let stopped: number | null = null;
+    performance.now = () => stopped ?? now();
+    (window as any).stopClock = (after: number | null) => (stopped = after === null ? null : now() + after);
+  });
+  await page.keyboard.down("Shift");
+  await page.mouse.down();
+  await page.mouse.move(middle.x + 220, middle.y + 60, { steps: 5 });
+  await page.waitForTimeout(200);
+  // 120 ms after it is let go.
+  await page.evaluate(() => {
+    (window as any).stopClock(0);
+    addEventListener("pointerup", () => (window as any).stopClock(120), { once: true });
+  });
+  await page.mouse.up();
+  await page.waitForTimeout(500);
+  const before = await surface(page).screenshot();
+  expect(before.equals(rest)).toBe(false);
+  // Grabbed at another point, and moved there and back.
+  await page.mouse.move(middle.x - 250, middle.y + 90);
+  await page.mouse.down();
+  await page.mouse.move(middle.x - 230, middle.y + 90);
+  await page.mouse.move(middle.x - 250, middle.y + 90);
+  await page.waitForTimeout(500);
+  const held = await surface(page).screenshot();
+  const change = await page.evaluate(async ([a, b]) => {
+    const pixels = async (b64: string) => {
+      const img = new Image();
+      img.src = `data:image/png;base64,${b64}`;
+      await img.decode();
+      const c = document.createElement("canvas");
+      [c.width, c.height] = [img.width, img.height];
+      const ctx = c.getContext("2d")!;
+      ctx.drawImage(img, 0, 0);
+      return ctx.getImageData(0, 0, c.width, c.height).data;
+    };
+    const [p, q] = [await pixels(a), await pixels(b)];
+    let sum = 0;
+    for (let i = 0; i < p.length; i++) sum += Math.abs(p[i] - q[i]);
+    return sum / p.length;
+  }, [before.toString("base64"), held.toString("base64")]);
+  expect(change).toBeLessThan(0.5);
+  await page.evaluate(() => (window as any).stopClock(null));
+  await page.mouse.up();
+  await page.keyboard.up("Shift");
+  await expect(spinning(page)).toHaveCount(0);
+  await page.mouse.move(middle.x, middle.y);
+  await expect.poll(async () => (await surface(page).screenshot()).equals(rest)).toBe(true);
+  expect(errors).toEqual([]);
+});
+
+test("the Spin slider turns the 3D picture while it is held", async ({ page }) => {
+  test.setTimeout(120_000);
+  const { errors } = await openScrolled(page);
+  await page.locator(".view-3d-switch .switch-btn-value").click();
+  const slider = page.getByRole("slider", { name: "Spin" });
+  const tilt = page.locator(".dsp-custom-slider-row", { has: page.getByRole("slider", { name: "Tilt" }) });
+  await expect(slider).toHaveValue("0");
+  const box = (await slider.boundingBox())!;
+  const y = box.y + box.height / 2;
+  await page.mouse.move(box.x + box.width / 2, y);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width * 0.75, y, { steps: 5 });
+  await expect(spinning(page)).toHaveCount(1);
+  expect(Number(await slider.inputValue())).toBeGreaterThan(60);
+  // The rest of the menu doesn't cover the surface meanwhile.
+  await expect(tilt).toHaveCSS("opacity", "0");
+  await page.mouse.up();
+  await expect(spinning(page)).toHaveCount(0);
+  await expect(slider).toHaveValue("0");
+  await expect(tilt).toHaveCSS("opacity", "1");
+
+  // An arrow key spins it for as long as it is down.
+  await slider.focus();
+  await page.keyboard.down("ArrowRight");
+  await expect(slider).toHaveValue("1");
+  await page.waitForTimeout(1500);
+  await expect(spinning(page)).toHaveCount(1);
+  await page.keyboard.up("ArrowRight");
+  await expect(spinning(page)).toHaveCount(0);
+  await expect(slider).toHaveValue("0");
   expect(errors).toEqual([]);
 });
 
@@ -393,6 +536,7 @@ test("See-through shows the sounds behind loud low frequencies, and the pointer 
   await page.getByRole("slider", { name: "Height" }).fill("80");
   const slider = page.getByRole("slider", { name: "See-through" });
   const front = page.getByRole("slider", { name: "Front opacity" });
+  const shown = (of: typeof slider) => page.locator(".dsp-custom-slider-row", { has: of }).locator(".view-3d-value");
   await expect(slider).toHaveAttribute("aria-valuetext", "Off");
   await expect(front).toBeDisabled();
   await page.keyboard.press("Escape");
@@ -415,14 +559,14 @@ test("See-through shows the sounds behind loud low frequencies, and the pointer 
 
   await page.locator(".view-3d-switch .switch-btn-value").click();
   await slider.fill("50");
-  await expect(page.locator(".view-3d-value").nth(2)).toHaveText(/^0–\u2060?12\s?kHz$/);
+  await expect(shown(slider)).toHaveText(/^0–\u2060?12\s?kHz$/);
   await page.keyboard.press("Escape");
   expect(await select()).toBeGreaterThan(solid + 1500);
 
   // With a front that is more solid than see-through, the pointer is on the front again.
   await page.locator(".view-3d-switch .switch-btn-value").click();
   await front.fill("80");
-  await expect(page.locator(".view-3d-value").last()).toHaveText("80%");
+  await expect(shown(front)).toHaveText("80%");
   await page.keyboard.press("Escape");
   expect(await select()).toBe(solid);
 
