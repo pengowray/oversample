@@ -342,6 +342,7 @@ pub fn listings() -> Vec<Listing> {
             chosen => NotSetting("a selection in a list"),
             species => NotSetting("a selection in a list"),
             shown => RESULT,
+            pointed => NotSetting("what the pointer is on"),
         }),
         listing!(VoiceState {
             show_on_spectrogram => In(&["overlays.voice"]),

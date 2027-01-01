@@ -6,9 +6,9 @@
 use crate::bat_book::auto_resolve::{country_region, find_species, get_scientific_name};
 use crate::bat_book::call_sketch::{self, CallSketch};
 use crate::bat_book::types::BatBookRegion;
-use crate::call_figures::book::{self, Figure, Fit};
-use crate::call_figures::{self, csv, index_shown, text, Compared, Listed, ShownCall};
-use crate::canvas::call_marks::{CallPoint, TYPICAL_COLOR};
+use crate::call_figures::book::{self, Candidate, Figure, Fit};
+use crate::call_figures::{self, csv, index_shown, text, Compared, Listed, Pointed, ShownCall};
+use crate::canvas::call_marks::{CallPoint, Measured, TYPICAL_COLOR};
 use crate::components::bat_book_menu::region_text;
 use crate::components::file_sidebar::call_detection_panel::kind_tooltip;
 use crate::components::off_button::OffButton;
@@ -74,12 +74,51 @@ fn marked_band(part: &Part, searched: PulseBand) -> PulseBand {
 struct Row {
     name: &'static str,
     about: &'static str,
-    point: Option<CallPoint>,
+    /// What is shown on the spectrogram while the pointer is on the row.
+    on: Measured,
     /// In the bat book too.
     figure: Option<Figure>,
     /// Of one call, in the row's unit. `None`: it has none.
     value: fn(&CallFigures) -> Option<f64>,
     write: fn(f64) -> String,
+}
+
+impl Row {
+    fn point(&self) -> Option<CallPoint> {
+        match self.on {
+            Measured::Point(point) => Some(point),
+            _ => None,
+        }
+    }
+}
+
+/// Shows a figure of a call on the spectrogram, or none.
+type Point = Callback<Option<(Arc<CallFigures>, Measured)>>;
+
+/// For an element with a figure: shows the figure on the spectrogram while the
+/// pointer is on it or it has the keyboard's focus.
+fn shows_on_hover(
+    point: Point,
+    call: &Arc<CallFigures>,
+    figure: Measured,
+) -> impl leptos::attr::Attribute + Clone {
+    use wasm_bindgen::JsCast;
+    let (pointed, focused) = (call.clone(), call.clone());
+    view! {
+        <{..}
+            on:pointerenter=move |_| point.run(Some((pointed.clone(), figure)))
+            on:pointerleave=move |_| point.run(None)
+            on:focusin=move |ev: web_sys::FocusEvent| {
+                // A press gives the focus too, and would leave the figure shown
+                // after the pointer has gone.
+                let to = ev.target().and_then(|t| t.dyn_into::<web_sys::Element>().ok());
+                if to.is_some_and(|t| t.matches(":focus-visible").unwrap_or(false)) {
+                    point.run(Some((focused.clone(), figure)));
+                }
+            }
+            on:focusout=move |_| point.run(None)
+        />
+    }
 }
 
 fn khz_text(khz: f64) -> String {
@@ -96,7 +135,7 @@ static ROWS: [Row; 8] = [
         name: "Length, ms",
         about: "From where the call rises to 25 dB below its loudest moment, or out of the noise, \
                 to where it falls there again.",
-        point: None,
+        on: Measured::Length,
         figure: Some(Figure::Length),
         value: |c| Figure::Length.of(c),
         write: text::ms,
@@ -104,7 +143,7 @@ static ROWS: [Row; 8] = [
     Row {
         name: "Peak, kHz",
         about: "The strongest frequency.",
-        point: None,
+        on: Measured::Peak,
         figure: Some(Figure::Peak),
         value: |c| Figure::Peak.of(c),
         write: khz_text,
@@ -112,7 +151,7 @@ static ROWS: [Row; 8] = [
     Row {
         name: "Start, kHz",
         about: "The frequency at the start of the call.",
-        point: Some(CallPoint::Start),
+        on: Measured::Point(CallPoint::Start),
         figure: Some(Figure::Start),
         value: |c| Figure::Start.of(c),
         write: khz_text,
@@ -120,7 +159,7 @@ static ROWS: [Row; 8] = [
     Row {
         name: "Knee, kHz",
         about: "Where a steep sweep turns into a flatter one. Not every call has a knee.",
-        point: Some(CallPoint::Knee),
+        on: Measured::Point(CallPoint::Knee),
         figure: None,
         value: |c| Some(f64::from(c.sweep.as_ref()?.knee?.hz) / 1000.0),
         write: khz_text,
@@ -129,7 +168,7 @@ static ROWS: [Row; 8] = [
         name: "Characteristic, kHz",
         about: "The characteristic frequency (Fc): the frequency of the flattest part of the \
                 call's second half.",
-        point: Some(CallPoint::Characteristic),
+        on: Measured::Point(CallPoint::Characteristic),
         figure: Some(Figure::Characteristic),
         value: |c| Figure::Characteristic.of(c),
         write: khz_text,
@@ -137,7 +176,7 @@ static ROWS: [Row; 8] = [
     Row {
         name: "End, kHz",
         about: "The frequency at the end of the call.",
-        point: Some(CallPoint::End),
+        on: Measured::Point(CallPoint::End),
         figure: Some(Figure::End),
         value: |c| Figure::End.of(c),
         write: khz_text,
@@ -146,7 +185,7 @@ static ROWS: [Row; 8] = [
         name: "Sweep, kHz/ms",
         about: "The mean change in frequency from start to end. It is negative when the \
                 frequency falls.",
-        point: None,
+        on: Measured::Sweep,
         figure: None,
         value: |c| Some(f64::from(c.sweep.as_ref()?.rate)),
         write: text::rate,
@@ -155,7 +194,7 @@ static ROWS: [Row; 8] = [
         name: "Above noise, dB",
         about: "How much louder the call's loudest moment is than the noise beside the call. \
                 In a quiet call, noise hides the start and the end, and the length is too short.",
-        point: None,
+        on: Measured::AboveNoise,
         figure: None,
         value: |c| Some(f64::from(c.over_noise_db)),
         write: whole,
@@ -173,7 +212,9 @@ fn point_mark(point: CallPoint) -> impl IntoView {
 
 /// A call against the typical ranges of one species: a row for each figure
 /// that the book has.
-fn comparison(call: &CallFigures, f: &Fit) -> impl IntoView {
+fn comparison(point: Point, call: &Arc<CallFigures>, f: &Fit) -> impl IntoView {
+    // The row under the pointer can go away with the table.
+    on_cleanup(move || point.run(None));
     let rows = ROWS.iter().filter_map(|r| {
         let figure = r.figure?;
         let range = figure.range(f.call)?;
@@ -184,9 +225,9 @@ fn comparison(call: &CallFigures, f: &Fit) -> impl IntoView {
             _ => format!("about {typical}"),
         };
         let own = figure.of(call)?;
-        let fits = figure.fits(own, f.call)?;
+        let fits = figure.fits(call, f.call)?;
         Some(view! {
-            <tr>
+            <tr class="cf-hover" {..shows_on_hover(point, call, r.on)}>
                 <th scope="row">{r.name}</th>
                 <td class="voice-num cf-book">{typical}</td>
                 <td class="voice-num" class:cf-outside=!fits>
@@ -271,19 +312,10 @@ fn harmonics_text(c: &CallFigures) -> Option<Vec<String>> {
     let measured = s.harmonic?;
     let each = s.harmonics.iter().map(|h| {
         let db = format!("{:+.0}", h.db).replace('-', "\u{2212}");
-        format!("{} {db}\u{a0}dB", ordinal(h.number))
+        format!("{} {db}\u{a0}dB", text::ordinal(h.number))
     });
-    let measured = format!("{} measured", ordinal(measured));
+    let measured = format!("{} measured", text::ordinal(measured));
     Some(std::iter::once(measured).chain(each).collect())
-}
-
-fn ordinal(n: u8) -> String {
-    match n {
-        1 => "1st".into(),
-        2 => "2nd".into(),
-        3 => "3rd".into(),
-        n => format!("{n}th"),
-    }
 }
 
 /// From the first to the last call of each feeding buzz, seconds.
@@ -478,7 +510,12 @@ pub(super) fn CallFiguresPanel() -> impl IntoView {
     let region_species = Memo::new_with_compare(
         move |_| book::species_of(state.bat_book.region().get()),
         |a, b| match (a, b) {
-            (Some(a), Some(b)) => a.len() != b.len() || !a.iter().zip(b).all(|(a, b)| a.id == b.id),
+            (Some(a), Some(b)) => {
+                let same = |(a, b): (&Candidate, &Candidate)| {
+                    a.species.id == b.species.id && a.commonness == b.commonness
+                };
+                a.len() != b.len() || !a.iter().zip(b).all(same)
+            }
             _ => true,
         },
     );
@@ -500,7 +537,23 @@ pub(super) fn CallFiguresPanel() -> impl IntoView {
         });
         state.call_figures.shown().set(shown);
     });
+    // The figure under the pointer.
+    let point: Point = Callback::new(move |figure: Option<(Arc<CallFigures>, Measured)>| {
+        let sound = list.try_with_untracked(|l| l.as_ref().map(|l| l.part.sound.id()));
+        let pointed = figure.zip(sound.flatten()).map(|((call, figure), sound)| {
+            Arc::new(Pointed {
+                sound,
+                call: call.as_ref().clone(),
+                figure,
+            })
+        });
+        let was = state.call_figures.pointed();
+        if pointed.is_some() || was.try_with_untracked(Option::is_some) == Some(true) {
+            let _ = was.try_set(pointed);
+        }
+    });
     on_cleanup(move || {
+        let _ = state.call_figures.pointed().try_set(None);
         let _ = state.call_figures.shown().try_set(None);
         let _ = state.call_figures.listed().try_set(None);
     });
@@ -698,7 +751,6 @@ pub(super) fn CallFiguresPanel() -> impl IntoView {
         if let Some(own) = &own {
             fits.retain(|f| f.species.id != own.species.id);
         }
-        let close = fits.iter().filter(|f| f.is_close()).count();
         let total = fits.len() + usize::from(own.is_some());
         let all = all_species.get();
         // With the region of the recording, the right species is among the
@@ -708,6 +760,11 @@ pub(super) fn CallFiguresPanel() -> impl IntoView {
             _ => region_text(state),
         };
         let choose_region = from.is_none();
+        let order = if choose_region {
+            "Bat book species, closest first. Compared by length, peak, start, characteristic and end frequency."
+        } else {
+            "Bat book species, closest first. Compared by length, peak, start, characteristic and end frequency. When two species are about equally close, the one that is more common in the region is first."
+        };
         let place = SettingsPlace::Menu(LayerPanel::BatBook);
         let compare = move |species: Option<&'static str>| {
             let file = file.get_untracked();
@@ -718,7 +775,7 @@ pub(super) fn CallFiguresPanel() -> impl IntoView {
         };
         let row = |f: Fit, is_own: bool| {
             let id = f.species.id.as_str();
-            let against = call.clone();
+            let against = Arc::new(call.clone());
             let fit = f.clone();
             let is_on = move || compared.get() == Some(id);
             view! {
@@ -734,14 +791,14 @@ pub(super) fn CallFiguresPanel() -> impl IntoView {
                         {is_own.then(|| view! { <span class="cf-own">" (recording\u{2019}s label)"</span> })}
                     </span>
                 </button>
-                {move || is_on().then(|| comparison(&against, &fit))}
+                {move || is_on().then(|| comparison(point, &against, &fit))}
             }
         };
         // Folded: the closest few, in a line. A press on one opens the list
         // and compares it.
         let near = own
             .iter()
-            .chain(fits.iter().take(close))
+            .chain(fits.iter().filter(|f| f.is_close()))
             .take(FIRST_SPECIES);
         let near: Vec<_> = near.map(|f| (f.name(), f.species.id.as_str())).collect();
         let n_near = near.len();
@@ -770,7 +827,7 @@ pub(super) fn CallFiguresPanel() -> impl IntoView {
         Some(view! {
             <div class="cf-section">
                 <div class="cf-section-head">
-                    <span title="Bat book species, closest first. Compared by length, peak, start, characteristic and end frequency">
+                    <span title=order>
                         {format!("Species with calls like call {number}")}
                     </span>
                     <button class="cf-link" on:click=move |_| all_species.update(|a| *a = !*a)>
@@ -842,7 +899,9 @@ pub(super) fn CallFiguresPanel() -> impl IntoView {
         focus.set(Some(ActiveFocus::TransientSelection));
     };
     // Under the open row: what its name means, and its other figures.
-    let details = move |c: CallFigures, counts: bool, is_marked: bool| {
+    let details = move |c: Arc<CallFigures>, counts: bool, is_marked: bool| {
+        // The row under the pointer can go away with the table.
+        on_cleanup(move || point.run(None));
         let rows = ROWS[IN_LIST..].iter().filter_map(|r| {
             let own = (r.write)((r.value)(&c)?);
             let about = r.about;
@@ -850,13 +909,15 @@ pub(super) fn CallFiguresPanel() -> impl IntoView {
             let (first, rest) = r.name.split_at(r.name.find(' ').unwrap_or(r.name.len()));
             Some(view! {
                 <tr
+                    class="cf-hover"
                     title=about
                     on:click=move |ev: web_sys::MouseEvent| off::explain(state, &ev, explained.clone())
+                    {..shows_on_hover(point, &c, r.on)}
                 >
                     <th scope="row">
                         <button class="voice-name">
                             // The mark stays on the first word's line.
-                            <span class="cf-first">{r.point.map(point_mark)}{first}</span>
+                            <span class="cf-first">{r.point().map(point_mark)}{first}</span>
                             {rest}
                         </button>
                     </th>
@@ -867,7 +928,11 @@ pub(super) fn CallFiguresPanel() -> impl IntoView {
         let rows = rows.collect_view();
         let harmonics = harmonics_text(&c).map(|h| {
             view! {
-                <tr title="The figures are of the measured harmonic. The others have their level against it.">
+                <tr
+                    class="cf-hover"
+                    title="The figures are of the measured harmonic. The others have their level against it."
+                    {..shows_on_hover(point, &c, Measured::Harmonics)}
+                >
                     <th scope="row">"Harmonics"</th>
                     <td class="voice-num">
                         {h.into_iter().map(|h| view! { <div>{h}</div> }).collect_view()}
@@ -924,7 +989,7 @@ pub(super) fn CallFiguresPanel() -> impl IntoView {
         let is_marked = l.is_marked;
         let rows: Vec<_> = (0..n.min(most))
             .map(|i| {
-                let c = l.calls[i].clone();
+                let c = Arc::new(l.calls[i].clone());
                 let counts = counted[i];
                 let phase = phases[i].map(|p| match p {
                     Phase::Approach => " approach",
@@ -958,8 +1023,12 @@ pub(super) fn CallFiguresPanel() -> impl IntoView {
                             <span class="cf-name">{text::name(&c)}</span>
                             {phase.map(|p| view! { <span class="cf-phase">{p}</span> })}
                         </td>
-                        <td class="detection-col-num">{text::khz(f64::from(c.peak_hz))}</td>
-                        <td class="detection-col-num">{text::ms(c.length_ms())}</td>
+                        <td class="detection-col-num" {..shows_on_hover(point, &c, Measured::Peak)}>
+                            {text::khz(f64::from(c.peak_hz))}
+                        </td>
+                        <td class="detection-col-num" {..shows_on_hover(point, &c, Measured::Length)}>
+                            {text::ms(c.length_ms())}
+                        </td>
                     </tr>
                     {move || is_open.get().then(|| details(c.clone(), counts, is_marked))}
                 }

@@ -6399,6 +6399,23 @@ a.open-link-btn {
     min-width: 0;
     gap: 1px;
 }
+/* The Layers icon before the name, in the name's colour while on. Close to the
+   name, so that "Show on spectrogram" has one line in the narrow sidebar. */
+.overlay-row-icon {
+    font-size: 15px;
+    color: #999;
+    margin-right: -5px;
+}
+.overlay-title-icon {
+    font-size: 14px;
+    margin-right: 5px;
+}
+.overlay-row-icon + .overlay-row-text {
+    flex: 1;
+}
+.overlay-row.on .overlay-row-icon {
+    color: #6da;
+}
 /* Names wrap rather than end in an ellipsis: the narrow sidebar has room
    for "Call detection results" only on two lines. */
 .overlay-row-name {

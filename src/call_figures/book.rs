@@ -3,13 +3,13 @@
 //!
 //! This is a shortlist. Many species have the same figures, and one species
 //! changes its call with the space around it. In a test on 266 species
-//! without a region, the right one was among the 20 nearest for less than half of
+//! without a region, the right one was among the 20 nearest for about half of
 //! the recordings (`research/call-figures`). So nothing here names a species
 //! as the answer.
 
 use crate::bat_book::call_sketch::{self, shape_at, CallSketch, Range, SketchCall};
 use crate::bat_book::data::get_manifest;
-use crate::bat_book::types::BatBookRegion;
+use crate::bat_book::types::{BatBookRegion, Commonness};
 use crate::dsp::call_shape::CallFigures;
 
 /// A figure that the bat book has a range for.
@@ -55,10 +55,44 @@ impl Figure {
         }
     }
 
-    /// Whether `value` is in the range of the species' call. `None` when the
-    /// book has no number.
-    pub fn fits(self, value: f64, typical: &SketchCall) -> Option<bool> {
-        Some(self.compare(value, self.range(typical)?)?.0)
+    /// Whether the figure of `call` is in the range of the species' call. `None`
+    /// when the book has no number.
+    pub fn fits(self, call: &CallFigures, typical: &SketchCall) -> Option<bool> {
+        let range = self.range(typical)?;
+        let (fits, _) = self.compare(self.of(call)?, range)?;
+        Some(fits || self.is_cut_off(call, range))
+    }
+
+    /// The range, or when the book has none, the end of the line drawn for the
+    /// species. Few sources give the start and the end, so without this the
+    /// species from those sources have too few figures to be compared.
+    fn range_or_drawn(self, c: &SketchCall) -> Option<Range> {
+        let point = match self {
+            Self::Start => c.shape.first(),
+            Self::End => c.shape.last(),
+            _ => None,
+        };
+        let drawn = || {
+            point.map(|p| Range {
+                min: None,
+                typical: Some(p[1]),
+                max: None,
+            })
+        };
+        self.range(c).cloned().or_else(drawn)
+    }
+
+    /// Noise hides the quiet ends of a call: it is longer, and a sweep down
+    /// starts higher, than what was measured. Then a lower value than the
+    /// species' typical one says nothing against the species.
+    fn is_cut_off(self, call: &CallFigures, range: &Range) -> bool {
+        let hides = match self {
+            Self::Length => true,
+            Self::Start => call.sweep.as_ref().is_some_and(|s| s.rate < 0.0),
+            _ => false,
+        };
+        let lower = || Some(self.of(call)? < range.value()?);
+        call.ends_in_noise && hides && lower() == Some(true)
     }
 
     /// How far outside a range still counts as in it, as a share. Lengths
@@ -104,6 +138,33 @@ impl Figure {
 const ENOUGH: usize = 3;
 /// The largest `Fit::away` of a similar call.
 const CLOSE: f64 = 1.5;
+/// Added to `Fit::away` for the order, for each step from "very common" to
+/// "vagrant". Small: it decides between species that fit about equally well. The
+/// test recordings can't show what it is worth, because they have about as many
+/// of rare species as of common ones. It did not make their results worse.
+const RARER: f64 = 0.2;
+
+/// A species that calls are compared with.
+#[derive(Clone, Copy, Debug)]
+pub struct Candidate {
+    pub species: &'static CallSketch,
+    /// In the region. `None`: the book doesn't say.
+    pub commonness: Option<Commonness>,
+}
+
+impl Candidate {
+    fn rarity(self) -> f64 {
+        let steps = match self.commonness {
+            Some(Commonness::VeryCommon) => 0.0,
+            Some(Commonness::Common) => 1.0,
+            None => 1.5,
+            Some(Commonness::Uncommon) => 2.0,
+            Some(Commonness::Rare | Commonness::Endangered) => 3.0,
+            Some(Commonness::Vagrant) => 4.0,
+        };
+        steps * RARER
+    }
+}
 
 /// How a call compares with a species.
 #[derive(Clone, Debug, PartialEq)]
@@ -111,7 +172,7 @@ pub struct Fit {
     pub species: &'static CallSketch,
     /// The one of its search calls that is the most like it.
     pub call: &'static SketchCall,
-    /// How many of the figures the book has.
+    /// How many figures could be compared.
     known: usize,
     /// Mean distance from the species' ranges. 0: like its typical call.
     away: f64,
@@ -141,13 +202,12 @@ pub fn fit(call: &CallFigures, species: &'static CallSketch) -> Option<Fit> {
         .filter_map(|typical| {
             let (mut known, mut away) = (0, 0.0);
             for f in Figure::ALL {
-                let compared = f
-                    .of(call)
-                    .zip(f.range(typical))
-                    .and_then(|(v, r)| f.compare(v, r));
-                if let Some((_, d)) = compared {
+                let Some((value, range)) = f.of(call).zip(f.range_or_drawn(typical)) else {
+                    continue;
+                };
+                if let Some((_, d)) = f.compare(value, &range) {
                     known += 1;
-                    away += d;
+                    away += if f.is_cut_off(call, &range) { 0.0 } else { d };
                 }
             }
             (known > 0).then(|| Fit {
@@ -162,32 +222,47 @@ pub fn fit(call: &CallFigures, species: &'static CallSketch) -> Option<Fit> {
 
 /// The species of the region with typical calls in the book. All of them for
 /// the Global book, which lists families.
-pub fn species_of(region: BatBookRegion) -> Vec<&'static CallSketch> {
+pub fn species_of(region: BatBookRegion) -> Vec<Candidate> {
     let listed: Vec<_> = get_manifest(region)
         .entries
         .iter()
-        .filter_map(|e| call_sketch::for_species(e.id))
+        .filter_map(|e| {
+            Some(Candidate {
+                species: call_sketch::for_species(e.id)?,
+                commonness: e.commonness,
+            })
+        })
         .collect();
     if region == BatBookRegion::Global || listed.is_empty() {
-        return call_sketch::all().iter().collect();
+        let all = call_sketch::all().iter();
+        return all
+            .map(|species| Candidate {
+                species,
+                commonness: None,
+            })
+            .collect();
     }
     listed
 }
 
-/// `call` against each of `species`, the most similar first. Sorted by the
-/// distance and not by how many figures are in the species' ranges: that found
-/// the right species less often (`research/call-figures`).
-pub fn ranked(call: &CallFigures, species: &[&'static CallSketch]) -> Vec<Fit> {
-    let mut all: Vec<Fit> = species.iter().filter_map(|s| fit(call, s)).collect();
+/// `call` against each of `species`, the most similar first, and of two that are
+/// about equally similar the more common one. Sorted by the distance and not by
+/// how many figures are in the species' ranges: that found the right species less
+/// often (`research/call-figures`).
+pub fn ranked(call: &CallFigures, species: &[Candidate]) -> Vec<Fit> {
+    let each = species.iter();
+    let mut all: Vec<(f64, Fit)> = each
+        .filter_map(|c| fit(call, c.species).map(|f| (f.away + c.rarity(), f)))
+        .collect();
     // Few known figures say little, however well they fit.
     let enough = |f: &Fit| f.known >= ENOUGH;
-    all.sort_by(|a, b| {
+    all.sort_by(|(x, a), (y, b)| {
         enough(b)
             .cmp(&enough(a))
-            .then(a.away.total_cmp(&b.away))
+            .then(x.total_cmp(y))
             .then_with(|| a.name().cmp(b.name()))
     });
-    all
+    all.into_iter().map(|(_, f)| f).collect()
 }
 
 /// A species' typical call, placed in time over a recorded one.
@@ -300,7 +375,7 @@ mod tests {
         let call = recorded(id);
         let fit = fit(&call, call_sketch::for_species(id).unwrap()).unwrap();
         for f in Figure::ALL {
-            let fits = f.of(&call).and_then(|v| f.fits(v, fit.call));
+            let fits = f.fits(&call, fit.call);
             assert_ne!(fits, Some(false), "{f:?}");
         }
         assert!(fit.is_close());
@@ -312,6 +387,46 @@ mod tests {
             .iter()
             .find(|f| f.species.id == "rhinolophus_hipposideros");
         assert!(!far.unwrap().is_close());
+    }
+
+    /// A quiet call of Gould's wattled bat from Melbourne, whose ends noise
+    /// hides. The book has only the length and the characteristic frequency of
+    /// this species, which put it after all species with more figures.
+    #[test]
+    fn a_species_with_few_figures_in_the_book_can_be_first() {
+        let id = "chalinolobus_gouldii";
+        let mut call = recorded(id);
+        call.end_s = call.start_s + 0.004;
+        call.peak_hz = 31_000.0;
+        call.ends_in_noise = true;
+        let sweep = call.sweep.as_mut().unwrap();
+        (sweep.start_hz, sweep.end_hz) = (38_700.0, 30_400.0);
+        sweep.flattest.hz = 30_800.0;
+        let species = species_of(BatBookRegion::VicAustralia);
+        assert_eq!(ranked(&call, &species)[0].species.id, id);
+
+        // The length says nothing against it, unless the whole call was seen.
+        let typical = fit(&call, call_sketch::for_species(id).unwrap()).unwrap();
+        assert_eq!(Figure::Length.fits(&call, typical.call), Some(true));
+        call.ends_in_noise = false;
+        assert_eq!(Figure::Length.fits(&call, typical.call), Some(false));
+    }
+
+    #[test]
+    fn the_more_common_of_two_similar_species_is_first() {
+        let call = recorded("chalinolobus_gouldii");
+        let species = call_sketch::for_species("chalinolobus_gouldii").unwrap();
+        let other = call_sketch::for_species("scotorepens_balstoni").unwrap();
+        let order = |own, others| {
+            let all = [(species, own), (other, others)].map(|(species, commonness)| Candidate {
+                species,
+                commonness: Some(commonness),
+            });
+            ranked(&call, &all)[0].species.id.as_str()
+        };
+        let (common, rare) = (Commonness::VeryCommon, Commonness::Vagrant);
+        assert_eq!(order(common, rare), "chalinolobus_gouldii");
+        assert_eq!(order(rare, common), "scotorepens_balstoni");
     }
 
     #[test]

@@ -75,6 +75,15 @@
 .cf-first {
     white-space: nowrap;
 }
+/* A row whose figure is shown on the spectrogram while the pointer is on it, in
+   the colour it has there (POINTED_COLOR in canvas/call_marks.rs). */
+.voice-table .cf-hover:hover > *,
+.voice-table .cf-hover:focus-within:has(:focus-visible) > * {
+    background: #1e1e1e;
+}
+.voice-table .cf-hover:hover > .voice-num:last-child {
+    color: #ffe14d;
+}
 /* The mark that this row's point has on the spectrogram. */
 .cf-point {
     width: 9px;

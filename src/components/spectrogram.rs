@@ -573,6 +573,7 @@ pub fn Spectrogram() -> impl IntoView {
                 let shown = state.call_figures.shown().get();
                 (call_strip.pieces.get(), shown, call_strip.others.get())
             });
+            let pointed_figure = call_strip.pointed.get();
             let voice_hop_s = f64::from(state.voice.settings().get().params().hop_s);
             let main_view = state.viewmode.main_view().get();
             // Intensity is always a spectrogram setting (shared by the XForm view) —
@@ -1660,6 +1661,10 @@ pub fn Spectrogram() -> impl IntoView {
                             },
                             &marks_view(),
                         );
+                    }
+
+                    if let Some(pointed) = &pointed_figure {
+                        crate::canvas::call_marks::draw_pointed(&ctx, pointed, &marks_view());
                     }
 
                     // Notch filter band markers
