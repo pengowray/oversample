@@ -525,6 +525,36 @@ test("the formants are in the video, as dots and as balls in 3D, and follow the 
   expect(errors).toEqual([]);
 });
 
+test("the call measurements are in the video, flat and in 3D, and follow the main view's switch", async ({ page }) => {
+  test.setTimeout(600_000);
+  const errors = await open(page, "bursts.wav", bursts(4));
+  await openMp4Options(page);
+  const calls = tick(page, "Call measurements");
+  await expect(calls).toHaveCount(0);
+  const overlay = async (on: boolean) => {
+    await page.locator(".overlays-btn").click();
+    await page.locator('.overlay-row[data-overlay="CallFigures"] [role="switch"]').first().setChecked(on);
+    await page.keyboard.press("Escape");
+  };
+  await overlay(true);
+  await expect(calls).toBeChecked();
+  const marks = async (kind: string) => {
+    const made: Picture[] = [];
+    for (const on of [true, false]) {
+      await calls.setChecked(on);
+      made.push(new Picture(await exportMp4(page), 2.6));
+      made[made.length - 1].save(`video-calls-${kind}-${on ? "on" : "off"}`);
+    }
+    return made[0].changed(made[1], { x: 0, y: 0, w: W, h: H });
+  };
+  expect(await marks("flat")).toBeGreaterThan(500);
+  await tick(page, "3D").check();
+  expect(await marks("3d")).toBeGreaterThan(300);
+  await overlay(false);
+  await expect(calls).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
 test("the latent space box needs the model on the device, and is left out with a note without it", async ({ page }) => {
   test.setTimeout(400_000);
   const errors: string[] = [];

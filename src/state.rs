@@ -2788,6 +2788,7 @@ pub struct ExportState {
     pub video_wave_below: Option<bool>,
     pub video_pip: Option<bool>,
     pub video_formants: Option<bool>,
+    pub video_calls: Option<bool>,
     pub video_codec: VideoCodec,
     /// Selected audio codec for video export.
     pub video_audio_codec: AudioCodecOption,
@@ -4424,6 +4425,7 @@ impl AppState {
                 video_wave_below: None,
                 video_pip: None,
                 video_formants: None,
+                video_calls: None,
                 video_codec: VideoCodec::default(),
                 video_audio_codec: AudioCodecOption::default(),
                 video_view_mode: VideoViewMode::default(),

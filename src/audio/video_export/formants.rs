@@ -3,7 +3,7 @@
 //! whole video before its first frame.
 
 use super::RenderParams;
-use crate::canvas::voice_marks::{draw_voice_marks, FormantDots, MarksView};
+use crate::canvas::voice_marks::{draw_voice_marks, FormantDots};
 use crate::canvas::xform_picture::PictureXform;
 use crate::dsp::voice::VoiceOfPart;
 use crate::state::store_fields::*;
@@ -70,15 +70,7 @@ impl ForVideo {
         zoom: f64,
         scroll: f64,
     ) -> Vec<Ball> {
-        let view = MarksView {
-            scroll_s: scroll,
-            px_per_sec: zoom / r.time_res,
-            min_freq: r.min_freq,
-            max_freq: r.max_freq,
-            width: f64::from(r.canvas_w),
-            height: f64::from(r.canvas_h),
-            axis_width: 0.0,
-        };
+        let view = r.marks_view(zoom, scroll);
         draw_voice_marks(ctx, &self.pieces, self.hop_s, None, &view, self.dots)
     }
 }

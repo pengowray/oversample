@@ -71,7 +71,8 @@ generated:
 
 - `id` values in use: `calls-<n>` (the in-built detector, `n` is its
   version), `low-gain-1`, `birdnet`, `perch2`, `birdnet-v3`,
-  `battybirdnet-<region>`, `birds-and-bats`, `power-peaks-1`, `voice-1`.
+  `battybirdnet-<region>`, `birds-and-bats`, `power-peaks-1`, `voice-1`,
+  `call-figures-2`.
 - `samples` is the part of the recording that a set is of. The samples are then
   also in the id, and in the tag of its annotations:
   `birdnet@480000-1113600`. Both are left out for the whole recording, also

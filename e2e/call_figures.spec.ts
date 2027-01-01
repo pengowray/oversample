@@ -164,6 +164,33 @@ test("a species is compared, and only for the recording it was chosen in", async
   await expect(panel(page).locator(".cf-compare")).toHaveCount(0);
 });
 
+/** `file` with a GUANO chunk. */
+function withGuano(file: Buffer, fields: [string, string][]): Buffer {
+  let text = Buffer.from(["GUANO|Version:1.0", ...fields.map(([k, v]) => `${k}:${v}`)].join("\n") + "\n", "utf8");
+  if (text.length % 2) text = Buffer.concat([text, Buffer.from(" ")]);
+  const head = Buffer.alloc(8);
+  head.write("guan", 0);
+  head.writeUInt32LE(text.length, 4);
+  const all = Buffer.concat([file, head, text]);
+  all.writeUInt32LE(all.length - 8, 4);
+  return all;
+}
+
+test("only the species of the recording's region are compared, and the tab says so", async ({ page }) => {
+  await open(page, "nowhere.wav", calls(0.6));
+  const region = panel(page).locator(".cf-section .cf-more", { hasText: /region/i });
+  const all = panel(page).locator(".cf-more", { hasText: "Show all" }).first();
+  const species = async () => parseInt((await all.innerText()).replace(/\D+/g, ""));
+  await expect(region).toHaveText("Worldwide. Choose a region", { timeout: 30_000 });
+  const worldwide = await species();
+  await load(page, "london.wav", withGuano(calls(0.6), [["Loc Position", "51.5 -0.12"]]));
+  await expect(region).toHaveText("Region: United Kingdom (from the recording)", { timeout: 30_000 });
+  await expect(region).toHaveAttribute("title", /^From GPS position 51\.5/);
+  await expect.poll(species).toBeLessThan(worldwide / 4);
+  await region.click();
+  await expect(page.locator(".bb-menu, .bat-book-region-menu").first()).toBeVisible();
+});
+
 test("the calls are saved as a table", async ({ page }) => {
   await open(page, "calls.wav", calls(0.6));
   await expect.poll(() => count(page), { timeout: 30_000 }).toBe(5);

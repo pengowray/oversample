@@ -385,6 +385,7 @@ pub fn listings() -> Vec<Listing> {
             video_wave_below => In(&["export.video_wave_below"]),
             video_pip => In(&["export.video_pip"]),
             video_formants => In(&["export.video_formants"]),
+            video_calls => In(&["export.video_calls"]),
             video_codec => In(&["export.video_codec"]),
             video_audio_codec => In(&["export.video_audio_codec"]),
             video_view_mode => In(&["export.video_view"]),

@@ -57,6 +57,21 @@ fn region_name(r: BatBookRegion) -> &'static str {
     }
 }
 
+/// The bat book's region with how it was chosen, and where the recording's
+/// place is from when the region is that place's. Tracked.
+pub(crate) fn region_text(state: AppState) -> (String, Option<String>) {
+    let region = state.bat_book.region().get();
+    let resolved = state.bat_book.auto_resolved().get();
+    let place = resolved.and_then(|r| r.recording_place);
+    let name = region_name(region);
+    let text = match (&place, state.bat_book.mode().get()) {
+        (Some(_), _) => format!("Region: {name} (from the recording)"),
+        (None, BatBookMode::Auto) => format!("Region: {name} (Auto)"),
+        (None, BatBookMode::Manual(_)) => format!("Region: {name}"),
+    };
+    (text, place.map(|p| p.detail(region.label())))
+}
+
 /// Picks the bat book region from the open recording, and selects the
 /// recording's species once per file while the Bat book is on. Always
 /// mounted (in `App`), so the region is known before the menu opens.
@@ -734,15 +749,7 @@ fn MainList(menu_view: RwSignal<MenuView>, pick: Callback<(String, bool)>) -> im
     };
 
     let region_row = move || {
-        let region = state.bat_book.region().get();
-        let resolved = state.bat_book.auto_resolved().get();
-        let place = resolved.as_ref().and_then(|r| r.recording_place.clone());
-        let text = match (&place, state.bat_book.mode().get()) {
-            (Some(_), _) => format!("Region: {} (from the recording)", region_name(region)),
-            (None, BatBookMode::Auto) => format!("Region: {} (Auto)", region_name(region)),
-            (None, BatBookMode::Manual(_)) => format!("Region: {}", region_name(region)),
-        };
-        let tip = place.map(|p| p.detail(region.label()));
+        let (text, tip) = region_text(state);
         view! {
             <button class="bb-row bb-action" title=tip on:click=move |_| menu_view.set(MenuView::Region)>
                 <Icon kind=Icon::MapPin />

@@ -336,6 +336,20 @@ pub fn ExportPanel() -> impl IntoView {
                                         </label>
                                     </div>
                                 </Show>
+                                <Show when=move || video_export::calls::offered(state)>
+                                    <div class="setting-row">
+                                        <label class="export-radio">
+                                            <input
+                                                type="checkbox"
+                                                prop:checked=move || video_export::calls::wanted(state)
+                                                on:change=move |ev| {
+                                                    state.export.video_calls().set(Some(event_target_checked(&ev)));
+                                                }
+                                            />
+                                            " Call measurements"
+                                        </label>
+                                    </div>
+                                </Show>
                                 <Show when=move || video_export::formants::offered(state)>
                                     <div class="setting-row">
                                         <label class="export-radio">

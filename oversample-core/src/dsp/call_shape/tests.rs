@@ -356,3 +356,63 @@ fn a_call_ends_where_its_echoes_overlap() {
     let (own, with) = (alone[0].length_ms(), first.length_ms());
     assert!(with < own * 1.35, "{with} ms with echoes, {own} ms without");
 }
+
+#[test]
+fn a_call_goes_on_after_a_gap_that_an_echo_made() {
+    let mut x = quiet(0.5, 0.000_2);
+    add(&mut x, 0.2, 20.0, 0.2, &[1.0], |_| 57_000.0);
+    // Nearly silent for a moment, as where a call and its echo cancel.
+    let at = |s: f64| (s * f64::from(RATE)) as usize;
+    for v in &mut x[at(0.2120)..at(0.2154)] {
+        *v *= 0.002;
+    }
+    let length = |gaps: Vec<(f64, f64)>| {
+        let rough = Rough {
+            start_s: 0.2,
+            end_s: 0.22,
+            lo_hz: 55_000.0,
+            hi_hz: 59_000.0,
+            free: (0.0, 0.5),
+            band: (12_000.0, 125_000.0),
+            gaps,
+        };
+        measure(&x, RATE, 0.0, &rough).unwrap().length_ms()
+    };
+    near("to the gap", length(Vec::new()), 12.0, 0.5);
+    near("over the gap", length(vec![(0.2117, 0.2157)]), 20.0, 0.5);
+}
+
+#[test]
+fn the_rest_of_a_call_has_its_frequency_and_comes_at_once() {
+    let mut x = quiet(0.5, 0.002);
+    add(&mut x, 0.2, 10.0, 0.2, &[1.0], |_| 57_000.0);
+    let a = only(x);
+    let after = |gap_s: f64, times: f32, harmonic: Option<Harmonic>| {
+        let mut b = a.clone();
+        let length = b.end_s - b.start_s;
+        b.start_s = a.end_s + gap_s;
+        b.end_s = b.start_s + length;
+        let s = b.sweep.as_mut().unwrap();
+        s.start_hz *= times;
+        s.harmonic = harmonic.map(|_| 1);
+        s.harmonics.extend(harmonic);
+        goes_on(&a, &b)
+    };
+    let second = |db: f32| Some(Harmonic { number: 2, db });
+    assert!(after(0.002, 1.0, None));
+    assert!(!after(0.005, 1.0, None));
+    assert!(!after(0.002, 1.3, None));
+    // Measured at the quieter first harmonic of the call.
+    assert!(after(0.002, 0.5, second(11.0)));
+    assert!(!after(0.002, 0.5, second(-11.0)));
+}
+
+#[test]
+fn calls_of_a_buzz_stay_apart() {
+    let mut x = quiet(0.5, 0.002);
+    for i in 0..5 {
+        let at = 0.2 + 0.007 * f64::from(i);
+        add(&mut x, at, 1.5, 0.3, &[1.0], |u| 60_000.0 - 30_000.0 * u);
+    }
+    assert_eq!(calls_in(x, RATE, BAND).len(), 5);
+}
