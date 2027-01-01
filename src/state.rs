@@ -3138,6 +3138,9 @@ pub struct SpectState {
     /// How far up the 3D picture the low frequencies are see-through, in percent
     /// of the kHz range in view. 0 is off.
     pub see_through_3d: f64,
+    /// How solid the see-through part of the 3D picture is at the front edge, in
+    /// percent.
+    pub front_opacity_3d: f64,
     /// Colormap preference (when not overridden by HFR/flow).
     pub colormap_preference: Colormap,
     /// Colormap preference used when HFR mode is active.
@@ -3901,6 +3904,11 @@ impl AppState {
                     0.0,
                 )
                 .clamp(0.0, crate::view_3d::MAX_SEE_THROUGH_PCT),
+                front_opacity_3d: crate::settings::get_f64(
+                    crate::settings::keys::FRONT_OPACITY_3D,
+                    crate::view_3d::DEFAULT_FRONT_OPACITY_PCT,
+                )
+                .clamp(0.0, crate::view_3d::MAX_FRONT_OPACITY_PCT),
                 colormap_preference: Colormap::Viridis,
                 hfr_colormap_preference: Colormap::Inferno,
                 auto_range: true,

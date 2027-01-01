@@ -45,6 +45,10 @@ pub(super) const WRITERS: &[(&str, fn(AppState))] = &[
         let v = s.spect.see_through_3d().get_untracked();
         settings::set_raw(keys::SEE_THROUGH_3D, &v.to_string())
     }),
+    (keys::FRONT_OPACITY_3D, |s| {
+        let v = s.spect.front_opacity_3d().get_untracked();
+        settings::set_raw(keys::FRONT_OPACITY_3D, &v.to_string())
+    }),
     (keys::WAVE_MODE, |s| {
         let v = s.viewmode.waveform_view().get_untracked();
         settings::set_raw(keys::WAVE_MODE, v.key())
