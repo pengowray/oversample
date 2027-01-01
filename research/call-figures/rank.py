@@ -32,6 +32,11 @@ FIGURES = [
 ]
 
 
+def level(c):
+    """A quiet call, found only by averaging, has no level."""
+    return -999 if c["level_db"] is None else c["level_db"]
+
+
 def compare(figures, species, in_noise=False, drawn=True):
     """(figures inside, figures compared, distance) of the most similar call."""
     best = None
@@ -108,7 +113,7 @@ def outside_first(fits):
 def clearest(calls):
     """The call to compare, as in src/call_figures/compared.rs."""
     kept = [c for c in calls if not c["ends_in_noise"]] or calls
-    loudest = lambda some: max(some, key=lambda c: c["level_db"])
+    loudest = lambda some: max(some, key=lambda c: level(c))
     if len(kept) < 3:
         return loudest(kept)
     near = lambda c: [d for d in kept if max(c["peak_hz"], d["peak_hz"]) <= 1.08 * min(c["peak_hz"], d["peak_hz"])]
@@ -124,7 +129,7 @@ for path, rows in json.load(open(score.CACHE)).items():
     if own not in score.BOOK or not calls:
         continue
     call = clearest(calls)
-    loudest = max(calls, key=lambda c: c["level_db"])
+    loudest = max(calls, key=lambda c: level(c))
     other = {n: f for n, s in score.BOOK.items() if (f := compare(score.figures(loudest), s, loudest["ends_in_noise"]))}
     figures = score.figures(call)
     fits = {n: f for n, s in score.BOOK.items() if (f := compare(figures, s, call["ends_in_noise"]))}

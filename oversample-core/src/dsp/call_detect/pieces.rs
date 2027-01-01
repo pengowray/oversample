@@ -9,6 +9,7 @@
 //! are the detector's results in the app: everything that lists or measures
 //! calls gets the same ones from them.
 
+use super::quiet::QuietSearch;
 use super::{CallScanParams, CallScanner, DetectedCall, FrameConfig, TrainParams};
 use crate::measure::worker::Wire;
 use crate::measure::{Cut, Edges, Measure, Pace, PieceSound, Pieces, Span};
@@ -154,6 +155,13 @@ impl Measure for DetectedCalls {
             pace.rest().await?;
         }
         let mut calls = scanner.finish().calls;
+        if let Some(mut quiet) = QuietSearch::new(sound.rate, settings.params(), &calls, from) {
+            for run in sound.views[0].chunks(RUN) {
+                quiet.push(run);
+                pace.rest().await?;
+            }
+            quiet.finish(&mut calls);
+        }
         calls.retain(|c| is_in(at(c), start, end));
         Some(calls)
     }

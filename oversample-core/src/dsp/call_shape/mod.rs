@@ -20,7 +20,7 @@ use super::call_detect::{CallScanParams, DetectedCall, SearchSettings};
 use super::pulse_find::{Pulse, PulseBand, Pulses};
 use crate::measure::worker::Wire;
 use crate::measure::{Cut, Measure, NoPause, Pace, PieceSound, Pieces, Span};
-use figures::{measure, Rough};
+use figures::{measure, of_quiet, Rough};
 pub use figures::{CallFigures, Harmonic, PathPoint, Place, Sweep};
 use serde::{Deserialize, Serialize};
 pub use shape::Shape;
@@ -191,6 +191,10 @@ impl Measure for CallsOfPart {
             }
             pace.rest().await?;
             let beside = (i.checked_sub(1).map(|i| &found[i]), found.get(i + 1));
+            if let Some(figures) = c.quiet.then(|| of_quiet(c)).flatten() {
+                detected.push(Detected { at, figures });
+                continue;
+            }
             let rough = rough_of_call(c, beside, first_s, band, rate);
             let measured = measure(samples, sound.rate, first_s, &rough);
             detected.push(Detected {
@@ -301,6 +305,7 @@ fn unmeasured(c: &DetectedCall) -> CallFigures {
         over_noise_db: c.event.peak_db_above_floor,
         ends_in_noise: true,
         sweep: None,
+        quiet: false,
     }
 }
 

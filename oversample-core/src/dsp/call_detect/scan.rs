@@ -40,6 +40,7 @@ use super::detector::{
     DEFAULT_MAX_CALL_MS, DEFAULT_MERGE_GAP_MS, DEFAULT_MIN_CALL_MS, DEFAULT_RANGE_DB,
     DEFAULT_RELEASE_DB, DEFAULT_THRESHOLD_DB,
 };
+use super::quiet::QuietSearch;
 use super::spectrum::{Column, SpectrumAnalyzer};
 use super::trains::{group_trains, CallTrain, TrainParams};
 use super::{FrameConfig, SETTLE_MS};
@@ -177,6 +178,9 @@ pub struct DetectedCall {
     /// Gaps that an echo made in the call, seconds: from the last loud column
     /// before each to the first one after it.
     pub gaps: Vec<(f64, f64)>,
+    /// Found only by averaging ([`super::quiet`]). Noise hides its start and its end,
+    /// and any sweep there.
+    pub quiet: bool,
 }
 
 impl DetectedCall {
@@ -340,7 +344,7 @@ fn steady_span(points: &[ContourPoint], hop_s: f64) -> f64 {
 /// Offset (in bins, within ±0.5) and height of the peak of a parabola
 /// through three equally spaced values, the middle one highest. Returns the
 /// middle value unchanged when it is not a peak.
-fn parabola_peak(a: f32, b: f32, c: f32) -> (f32, f32) {
+pub(super) fn parabola_peak(a: f32, b: f32, c: f32) -> (f32, f32) {
     let curve = a - 2.0 * b + c;
     if b < a || b < c || curve >= 0.0 {
         return (0.0, b);
@@ -609,14 +613,21 @@ fn record(
         contour: points,
         steady_s,
         gaps,
+        quiet: false,
     });
 }
 
-/// Scan mono samples already in memory.
+/// Scan mono samples already in memory, for quiet calls too ([`super::quiet`]).
 pub fn scan_calls(samples: &[f32], sample_rate: u32, params: &CallScanParams) -> CallScanResult {
     let mut scanner = CallScanner::new(sample_rate, params);
     scanner.push(samples);
-    scanner.finish()
+    let mut found = scanner.finish();
+    if let Some(mut quiet) = QuietSearch::new(sample_rate, params, &found.calls, 0) {
+        quiet.push(samples);
+        quiet.finish(&mut found.calls);
+        found.trains = group_trains(&found.calls, &params.trains);
+    }
+    found
 }
 
 #[cfg(test)]

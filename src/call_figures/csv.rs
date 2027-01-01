@@ -29,6 +29,8 @@ pub fn table(file: &str, calls: &[CallFigures]) -> String {
         let khz = |hz: f32| format!("{:.2}", hz / 1000.0);
         let or_none = |v: Option<String>| v.unwrap_or_default();
         let s = c.sweep.as_ref();
+        // Noise hides any sweep at the ends of a very quiet call.
+        let ends = s.filter(|_| !c.quiet);
         let harmonics = s.map(|s| {
             let each = s
                 .harmonics
@@ -45,13 +47,13 @@ pub fn table(file: &str, calls: &[CallFigures]) -> String {
             c.kind.map_or("", kind_label).to_string(),
             super::text::shape_name(c.shape).to_string(),
             khz(c.peak_hz),
-            or_none(s.map(|s| khz(s.start_hz))),
+            or_none(ends.map(|s| khz(s.start_hz))),
             or_none(s.and_then(|s| s.knee).map(|k| khz(k.hz))),
             or_none(s.map(|s| khz(s.flattest.hz))),
-            or_none(s.map(|s| khz(s.end_hz))),
+            or_none(ends.map(|s| khz(s.end_hz))),
             khz(c.lo_hz),
             khz(c.hi_hz),
-            or_none(s.map(|s| rate(s.rate))),
+            or_none(ends.map(|s| rate(s.rate))),
             or_none(s.map(|s| rate(s.flattest_rate))),
             or_none(
                 s.and_then(|s| s.knee)
@@ -132,6 +134,7 @@ mod tests {
             over_noise_db: 30.0,
             ends_in_noise: false,
             sweep: None,
+            quiet: false,
         };
         let text = table("a.wav", &[click]);
         let lines: Vec<&str> = text.lines().collect();

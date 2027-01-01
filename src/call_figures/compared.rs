@@ -309,6 +309,7 @@ mod tests {
             level_db: Some(level_db),
             over_noise_db: 30.0,
             ends_in_noise: false,
+            quiet: false,
             sweep: Some(Sweep {
                 start_hz: khz * 1200.0,
                 end_hz: khz * 990.0,

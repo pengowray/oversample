@@ -32,7 +32,7 @@ pub struct Saved {
 const QUIET: &str = "#999999";
 
 impl KeptMeasure for CallsOfPart {
-    const ID: &'static str = "call-figures-5";
+    const ID: &'static str = "call-figures-6";
     const TITLE: &'static str = "Call measurements";
     const TAB: &'static str = "Calls";
     type Saved = Saved;
@@ -160,6 +160,7 @@ mod tests {
             over_noise_db: 20.0,
             ends_in_noise: false,
             sweep: None,
+            quiet: false,
         };
         let (bat, echo) = (of(Some(CallKind::Bat)), of(Some(CallKind::Echo)));
         let low = of(None);

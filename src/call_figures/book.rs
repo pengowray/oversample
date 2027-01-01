@@ -31,16 +31,18 @@ impl Figure {
         Figure::End,
     ];
 
-    /// Of a call, in ms or kHz.
+    /// Of a call, in ms or kHz. A very quiet call has no start and end: any sweep
+    /// there is hidden by noise.
     pub fn of(self, c: &CallFigures) -> Option<f64> {
         let khz = |hz: f32| f64::from(hz) / 1000.0;
         let sweep = c.sweep.as_ref();
+        let ends = sweep.filter(|_| !c.quiet);
         match self {
             Self::Length => Some(c.length_ms()),
             Self::Peak => Some(khz(c.peak_hz)),
-            Self::Start => sweep.map(|s| khz(s.start_hz)),
+            Self::Start => ends.map(|s| khz(s.start_hz)),
             Self::Characteristic => sweep.map(|s| khz(s.flattest.hz)),
-            Self::End => sweep.map(|s| khz(s.end_hz)),
+            Self::End => ends.map(|s| khz(s.end_hz)),
         }
     }
 
@@ -479,6 +481,7 @@ mod tests {
             level_db: Some(-20.0),
             over_noise_db: 40.0,
             ends_in_noise: false,
+            quiet: false,
             sweep: Some(Sweep {
                 start_hz: hz(&c.start_khz, at(0.0)),
                 end_hz: hz(&c.end_khz, at(1.0)),

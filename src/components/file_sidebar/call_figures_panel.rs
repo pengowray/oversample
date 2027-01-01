@@ -274,7 +274,7 @@ static ROWS: [Row; 8] = [
                 frequency falls.",
         on: Measured::Sweep,
         figure: None,
-        value: |c| Some(f64::from(c.sweep.as_ref()?.rate)),
+        value: |c| Some(f64::from(c.sweep.as_ref().filter(|_| !c.quiet)?.rate)),
         write: text::rate,
     },
     Row {

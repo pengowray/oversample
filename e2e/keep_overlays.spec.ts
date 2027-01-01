@@ -108,7 +108,7 @@ async function openBursts(page: Page) {
 
 const menu = (page: Page) => page.locator(".layer-panel .overlay-list").first();
 const detectionsRow = (page: Page) => menu(page).locator('.overlay-row[data-overlay="Detections"]');
-const keptSet = (page: Page, id = "calls-7") => page.locator(`.kept-set[data-kept="${id}"]`);
+const keptSet = (page: Page, id = "calls-8") => page.locator(`.kept-set[data-kept="${id}"]`);
 
 async function keepFromMenu(page: Page) {
   await page.locator(".overlays-btn").click();
@@ -179,7 +179,7 @@ test("Keep on the Call detection results row keeps the results with a record, wh
   // The record is in the saved file.
   await expect
     .poll(async () => (await saved(page)).find((t) => t.includes("bursts.wav")) ?? "")
-    .toMatch(/generated:\n- id: calls-7\n {2}made_at: /);
+    .toMatch(/generated:\n- id: calls-8\n {2}made_at: /);
   const text = (await saved(page)).find((t) => t.includes("bursts.wav"))!;
   expect(text).toContain("threshold_db: 12");
   expect(text).toContain("what: calls");
@@ -546,7 +546,7 @@ test("an exported .batm keeps the record, and importing it brings the record bac
   ]);
   const file = await download.path();
   const text = fs.readFileSync(file!, "utf8");
-  expect(text).toMatch(/generated:\n- id: calls-7\n/);
+  expect(text).toMatch(/generated:\n- id: calls-8\n/);
   expect(text).toContain("channels:\n  - 1\n");
 
   await keptSet(page).locator(".kept-set-remove").click();

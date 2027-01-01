@@ -2,7 +2,7 @@
 
 use super::shape::{self, Shape};
 use super::trace::{level_at, trace, Point, Search, Stretch};
-use crate::dsp::call_detect::CallKind;
+use crate::dsp::call_detect::{CallKind, DetectedCall};
 use crate::dsp::fft::{plan_fft_forward, plan_fft_inverse};
 use realfft::num_complex::Complex;
 use serde::{Deserialize, Serialize};
@@ -115,6 +115,10 @@ pub struct CallFigures {
     pub ends_in_noise: bool,
     /// `None` for a click.
     pub sweep: Option<Sweep>,
+    /// So quiet that the detector found it only by averaging
+    /// ([`super::super::call_detect::quiet`]). Only its frequency is known well: it is
+    /// longer than measured, and the sweeps that it may have at its ends are not seen.
+    pub quiet: bool,
 }
 
 impl CallFigures {
@@ -191,6 +195,7 @@ pub fn measure(samples: &[f32], rate: u32, first_s: f64, rough: &Rough) -> Optio
             over_noise_db: click.over_noise_db,
             ends_in_noise: false,
             sweep: None,
+            quiet: false,
         });
     }
     // At all frequencies, not only the ones the finder gave: where another
@@ -253,6 +258,55 @@ pub fn measure(samples: &[f32], rate: u32, first_s: f64, rough: &Rough) -> Optio
             harmonics,
             path: kept(path, all[cut.loudest].db),
         }),
+        quiet: false,
+    })
+}
+
+/// The figures of a quiet call, from the detector's own path: a path that is followed
+/// anew, without averaging, is mostly noise.
+pub fn of_quiet(c: &DetectedCall) -> Option<CallFigures> {
+    let points: Vec<Point> = c
+        .contour
+        .iter()
+        .map(|p| Point {
+            time_s: p.time_s,
+            hz: f64::from(p.freq_hz),
+            db: p.db,
+        })
+        .collect();
+    let (first, last) = (points.first()?, points.last()?);
+    let loudest = points.iter().max_by(|a, b| a.db.total_cmp(&b.db))?;
+    let mut hz: Vec<f64> = points.iter().map(|p| p.hz).collect();
+    hz.sort_by(f64::total_cmp);
+    let usual = hz[hz.len() / 2] as f32;
+    let middle = (last.time_s - first.time_s) / 2.0;
+    Some(CallFigures {
+        kind: Some(c.kind),
+        start_s: c.start_s,
+        end_s: c.end_s,
+        shape: Shape::Cf,
+        peak_hz: c.event.peak_freq_hz,
+        lo_hz: hz[0] as f32,
+        hi_hz: hz[hz.len() - 1] as f32,
+        loudest_at_s: (loudest.time_s - c.start_s) as f32,
+        level_db: None,
+        over_noise_db: c.event.peak_db_above_floor,
+        ends_in_noise: true,
+        sweep: Some(Sweep {
+            start_hz: first.hz as f32,
+            end_hz: last.hz as f32,
+            flattest: Place {
+                at_s: middle as f32,
+                hz: usual,
+            },
+            flattest_rate: 0.0,
+            knee: None,
+            rate: 0.0,
+            harmonic: None,
+            harmonics: Vec::new(),
+            path: kept(&points, loudest.db),
+        }),
+        quiet: true,
     })
 }
 

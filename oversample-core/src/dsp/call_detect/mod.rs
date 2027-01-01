@@ -25,6 +25,7 @@ pub mod classify;
 pub mod content_top;
 pub mod detector;
 pub mod pieces;
+pub mod quiet;
 pub mod runs;
 pub mod scan;
 pub mod spectrum;
@@ -67,7 +68,9 @@ pub use trains::{group_trains, CallTrain, TrainParams};
 ///   audible sound (see [`classify`]).
 /// - `calls-7`: calls with digital silence between them, as in a recording made
 ///   with a noise gate, are no longer lost (see [`detector`]).
-pub const DETECTOR_ID: &str = "calls-7";
+/// - `calls-8`: quiet calls at the frequency of louder constant-frequency calls are
+///   found too (see [`quiet`]).
+pub const DETECTOR_ID: &str = "calls-8";
 
 /// The part of [`DETECTOR_ID`] before the version number.
 pub const DETECTOR_NAME: &str = "calls";
