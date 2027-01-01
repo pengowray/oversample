@@ -207,7 +207,7 @@ pub fn MergeNoticeView() -> impl IntoView {
                 {(total > FIRST_ROWS).then(|| view! {
                     <button class="merge-notice-more" on:click=move |_| show_all.update(|v| *v = !*v)>
                         {move || if show_all.get() {
-                            "Show fewer".to_string()
+                            "Show less".to_string()
                         } else {
                             format!("Show all {total}")
                         }}

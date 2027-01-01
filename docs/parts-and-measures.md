@@ -409,7 +409,15 @@ others (`region/tabs.rs`). With a classifier, the part filters the lists
 outside the part. While a part is chosen a classifier has the button "Analyse
 this part" beside "Analyse whole file"; windows that have been scored are not
 scored again. The search behind the in-built method's boxes and trains
-always reads the whole recording. The bar is left out where the tab works without a
+always reads the whole recording, in the channel that the list is of
+(`channel_choice::searched`). The classifiers read the mono mix of a stereo file
+(`channel_choice::measured`), and so does the detector's step of "Birds and bats".
+
+Until the user picks a method, `detection_method.rs` chooses it for each
+recording that is opened: in-built from 96 kHz, otherwise BirdNET+ V3.0, as for
+live sound. To set a method for the user, call `detection_method::pick`.
+
+The bar is left out where the tab works without a
 part: with the mic on, and in a timeline (`Needs::works_without`).
 
 "Birds and bats" has the button too, and then every step keeps to the part:

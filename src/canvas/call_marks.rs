@@ -6,11 +6,14 @@
 //! still be seen. The call shown in the tab has the points, in the shapes that
 //! the tab's table has beside their names. A species' typical call is a dashed
 //! line.
+//!
+//! [`draw_pointed`] shows one figure of a call, while the pointer is on it in
+//! the tab.
 
-use crate::call_figures::{text, CallPieces, OtherMarks, ShownCall};
+use crate::call_figures::{text, CallPieces, OtherMarks, Pointed, ShownCall};
 use crate::canvas::spectrogram_renderer::freq_to_y;
 use crate::canvas::voice_marks::MarksView;
-use crate::dsp::call_shape::{CallFigures, CallsOfPart};
+use crate::dsp::call_shape::{CallFigures, CallsOfPart, PathPoint};
 use std::f64::consts::TAU;
 use web_sys::CanvasRenderingContext2d;
 
@@ -28,6 +31,13 @@ const LEAST_LINE_PX: f64 = 5.0;
 const LEAST_POINTS_PX: f64 = 24.0;
 const DOT_RADIUS: f64 = 1.8;
 const POINT_SIZE: f64 = 3.5;
+/// The figure under the pointer: a colour that no other mark of a call has.
+const POINTED_COLOR: &str = "#ffe14d";
+const POINTED_WIDTH: f64 = 1.5;
+const POINTED_SIZE: f64 = 6.0;
+/// Its lines go on this far beside the call, so that they can be seen when the
+/// call is a pixel wide.
+const POINTED_BESIDE_PX: f64 = 14.0;
 
 /// An annotation of a call starts this near to it.
 const SAME_START_S: f64 = 0.000_5;
@@ -71,6 +81,17 @@ impl CallPoint {
             None => "M1.6 5a3.4 3.4 0 1 0 6.8 0a3.4 3.4 0 1 0 -6.8 0Z".to_string(),
         }
     }
+}
+
+/// What a figure of a call is measured on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Measured {
+    Length,
+    Peak,
+    Point(CallPoint),
+    Sweep,
+    AboveNoise,
+    Harmonics,
 }
 
 /// What is drawn over a view.
@@ -140,12 +161,16 @@ impl Painter<'_> {
     }
 
     fn point(&self, point: CallPoint, t: f64, hz: f64) {
+        self.point_as(point, (t, hz), POINT_SIZE, SHOWN_COLOR);
+    }
+
+    fn point_as(&self, point: CallPoint, (t, hz): (f64, f64), size: f64, color: &str) {
         let (x, y) = (self.x(t), self.y(hz));
         self.ctx.begin_path();
         match point.corners() {
             Some(corners) => {
                 for (i, (dx, dy)) in corners.iter().enumerate() {
-                    let (x, y) = (x + dx * POINT_SIZE, y + dy * POINT_SIZE);
+                    let (x, y) = (x + dx * size, y + dy * size);
                     if i == 0 {
                         self.ctx.move_to(x, y);
                     } else {
@@ -155,10 +180,10 @@ impl Painter<'_> {
                 self.ctx.close_path();
             }
             None => {
-                let _ = self.ctx.arc(x, y, POINT_SIZE, 0.0, TAU);
+                let _ = self.ctx.arc(x, y, size, 0.0, TAU);
             }
         }
-        self.fill(SHOWN_COLOR);
+        self.fill(color);
     }
 
     /// As in the tab's list: not counted in its medians.
@@ -316,6 +341,169 @@ impl Painter<'_> {
     }
 }
 
+impl Painter<'_> {
+    /// One figure of a call: where it is, and its value.
+    fn pointed(&self, c: &CallFigures, figure: Measured) {
+        let (from, to) = (self.x(c.start_s), self.x(c.end_s));
+        let right = to + POINTED_BESIDE_PX;
+        let at = |after: f32| c.start_s + f64::from(after);
+        let sweep = c.sweep.as_ref();
+        match figure {
+            Measured::Length => {
+                let (top, bottom) = (self.y(f64::from(c.hi_hz)), self.y(f64::from(c.lo_hz)));
+                // At the bottom of the view there is no room under the call.
+                let level = (bottom + 14.0).min(self.view.height - 8.0);
+                self.ctx.begin_path();
+                for x in [from, to] {
+                    self.ctx.move_to(x, top - 6.0);
+                    self.ctx.line_to(x, level + 5.0);
+                }
+                self.ctx.move_to(from, level);
+                self.ctx.line_to(to, level);
+                self.stroke(POINTED_COLOR, POINTED_WIDTH);
+                let value = format!("{}\u{a0}ms", text::ms(c.length_ms()));
+                self.value(&value, (from, to + 6.0), ((from + to) / 2.0, level));
+            }
+            Measured::Peak => {
+                let middle = (c.start_s + c.end_s) / 2.0;
+                self.frequency(c, middle, f64::from(c.peak_hz));
+            }
+            Measured::Point(point) => {
+                let Some(s) = sweep else { return };
+                let place = match point {
+                    CallPoint::Start => Some((c.start_s, s.start_hz)),
+                    CallPoint::Knee => s.knee.map(|k| (at(k.at_s), k.hz)),
+                    CallPoint::Characteristic => Some((at(s.flattest.at_s), s.flattest.hz)),
+                    CallPoint::End => Some((c.end_s, s.end_hz)),
+                };
+                let Some((t, hz)) = place else { return };
+                let hz = f64::from(hz);
+                self.frequency(c, t, hz);
+                self.point_as(point, (t, hz), POINTED_SIZE, POINTED_COLOR);
+            }
+            Measured::Sweep => {
+                let Some(s) = sweep else { return };
+                let (start, end) = (f64::from(s.start_hz), f64::from(s.end_hz));
+                self.line([(c.start_s, start), (c.end_s, end)].into_iter());
+                self.stroke(POINTED_COLOR, POINTED_WIDTH);
+                let value = format!("{}\u{a0}kHz/ms", text::rate(f64::from(s.rate)));
+                let middle = (self.y(start) + self.y(end)) / 2.0;
+                self.value(&value, (from, right), ((from + to) / 2.0, middle));
+            }
+            Measured::AboveNoise => {
+                let near = |p: &&PathPoint| (p.at_s - c.loudest_at_s).abs();
+                let hz = sweep
+                    .and_then(|s| s.path.iter().min_by(|a, b| near(a).total_cmp(&near(b))))
+                    .map_or(c.peak_hz, |p| p.hz);
+                let (x, y) = (self.x(at(c.loudest_at_s)), self.y(f64::from(hz)));
+                self.ctx.begin_path();
+                let _ = self.ctx.arc(x, y, POINTED_SIZE + 2.0, 0.0, TAU);
+                self.stroke(POINTED_COLOR, POINTED_WIDTH);
+                let value = format!("{:.0}\u{a0}dB above noise", c.over_noise_db);
+                self.value(&value, (from.min(x - POINTED_SIZE), right), (x, y));
+            }
+            Measured::Harmonics => {
+                let Some((s, measured)) = sweep.and_then(|s| Some((s, s.harmonic?))) else {
+                    return;
+                };
+                let all = s.harmonics.iter().map(|h| h.number);
+                for number in all.chain([measured]) {
+                    let times = f64::from(number) / f64::from(measured);
+                    let hz = |p: &PathPoint| f64::from(p.hz) * times;
+                    self.line(s.path.iter().map(|p| (at(p.at_s), hz(p))));
+                    self.stroke(POINTED_COLOR, POINTED_WIDTH);
+                    if let Some(last) = s.path.last() {
+                        let end = (to, self.y(hz(last)));
+                        self.value(&text::ordinal(number), (from, right), end);
+                    }
+                }
+            }
+        }
+    }
+
+    /// A line at `hz` from the frequency scale to the call, which has it at `t`.
+    fn frequency(&self, c: &CallFigures, t: f64, hz: f64) {
+        let y = self.y(hz);
+        let (from, _) = crate::view_3d::seen_at(self.view.width, y);
+        let right = self.x(c.end_s) + POINTED_BESIDE_PX;
+        self.ctx.begin_path();
+        self.ctx.move_to(from, y);
+        self.ctx.line_to(right, y);
+        self.stroke(POINTED_COLOR, 1.0);
+        let value = format!("{}\u{a0}kHz", text::khz(hz));
+        self.value(&value, (self.x(c.start_s), right), (self.x(t), y));
+    }
+
+    /// The value of what is marked at `x`, `y`: beside the call, which is between
+    /// `ends`, or where the call fills the view, above the mark.
+    fn value(&self, text: &str, ends: (f64, f64), (x, y): (f64, f64)) {
+        let v = self.view;
+        let Ok(m) = self.ctx.measure_text(text) else {
+            return;
+        };
+        if y < 0.0 || y > v.height {
+            return;
+        }
+        let width = m.width() + 2.0 * LABEL_PAD;
+        let (before, after) = (ends.0 - 9.0 - width, ends.1 + 3.0);
+        let half = LABEL_HEIGHT / 2.0;
+        let over = y - POINTED_SIZE - LABEL_HEIGHT;
+        let (left, middle) = if after + width <= v.width {
+            (after, y)
+        } else if before >= v.axis_width {
+            (before, y)
+        } else {
+            let most = (v.width - width).max(v.axis_width);
+            let left = (x - width / 2.0).clamp(v.axis_width, most);
+            let under = y + POINTED_SIZE + LABEL_HEIGHT;
+            (left, if over >= half { over } else { under })
+        };
+        let middle = middle.clamp(half, (v.height - half).max(half));
+        if !crate::view_3d::drawing_marks() {
+            self.ctx.set_fill_style_str(LABEL_BACK);
+            self.ctx.fill_rect(left, middle - half, width, LABEL_HEIGHT);
+        }
+        self.ctx.set_fill_style_str(POINTED_COLOR);
+        crate::view_3d::fill_text(self.ctx, text, left + LABEL_PAD, middle);
+    }
+}
+
+/// The view's part of the canvas, and how lines and text are drawn in it.
+/// `ctx` is saved first.
+fn set_up(ctx: &CanvasRenderingContext2d, view: &MarksView, (left, right): (f64, f64)) {
+    ctx.save();
+    ctx.begin_path();
+    ctx.rect(left, 0.0, right - left, view.height);
+    ctx.clip();
+    ctx.set_line_join("round");
+    ctx.set_line_cap("butt");
+    ctx.set_font(FONT);
+    ctx.set_text_align("left");
+    ctx.set_text_baseline("middle");
+}
+
+/// The figure that the pointer is on in the tab, over all other marks. Drawn
+/// also while the marks of the calls are off.
+pub fn draw_pointed(ctx: &CanvasRenderingContext2d, pointed: &Pointed, view: &MarksView) {
+    if view.px_per_sec <= 0.0 || view.max_freq <= view.min_freq {
+        return;
+    }
+    let c = &pointed.call;
+    let ends = crate::view_3d::across(view.width);
+    let time_at = |x: f64| view.scroll_s + x / view.px_per_sec;
+    if c.end_s < time_at(ends.0) || c.start_s > time_at(ends.1) {
+        return;
+    }
+    set_up(ctx, view, ends);
+    let p = Painter {
+        ctx,
+        view,
+        others: OtherMarks::Hidden,
+    };
+    p.pointed(c, pointed.figure);
+    ctx.restore();
+}
+
 pub fn draw_call_marks(ctx: &CanvasRenderingContext2d, marks: &CallMarks<'_>, view: &MarksView) {
     if view.px_per_sec <= 0.0 || view.max_freq <= view.min_freq {
         return;
@@ -331,15 +519,7 @@ pub fn draw_call_marks(ctx: &CanvasRenderingContext2d, marks: &CallMarks<'_>, vi
         .collect();
     let shown = shown.filter(|c| c.end_s > from && c.start_s < to);
 
-    ctx.save();
-    ctx.begin_path();
-    ctx.rect(left, 0.0, right - left, view.height);
-    ctx.clip();
-    ctx.set_line_join("round");
-    ctx.set_line_cap("butt");
-    ctx.set_font(FONT);
-    ctx.set_text_align("left");
-    ctx.set_text_baseline("middle");
+    set_up(ctx, view, (left, right));
 
     let is_labelled = |c: &CallFigures| {
         marks

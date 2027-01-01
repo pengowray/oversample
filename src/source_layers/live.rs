@@ -12,7 +12,7 @@
 //! When a recording stops, its live tiles are drawn until the saved sound has tiles of its own
 //! ([`entry_has_sound`]).
 
-use super::{cache, rms, Quality, Target, RMS_BLOCK_SAMPLES, TILE_SAMPLES};
+use super::{cache, level, rms, Quality, Target, RMS_BLOCK_SAMPLES, TILE_SAMPLES};
 use crate::audio::mic_backend::{live_ring_base, with_live_samples};
 use crate::audio::source::ChannelView;
 use crate::state::store_fields::*;
@@ -29,7 +29,7 @@ const LEAST_S: f64 = 0.15;
 /// Up to this rate a run has one tile, which takes a third of the time. Above it, more than one
 /// tile of sound comes in during a run.
 const ONE_TILE_HZ: u32 = 96_000;
-/// The gain is that of the loudest block in this time.
+/// What counts as the loudest sound of the file for [`level::apply`]: that of this time.
 const LOUDEST_S: f64 = 60.0;
 
 /// The live session that the tiles are of.
@@ -44,8 +44,25 @@ struct Session {
     asked: HashMap<u64, usize>,
     /// Columns of each tile that has pictures.
     made: HashMap<u64, usize>,
-    /// The level of each block of [`RMS_BLOCK_SAMPLES`], with the block's number.
-    levels: VecDeque<(u64, f32)>,
+    levels: VecDeque<Block>,
+}
+
+/// A block of [`RMS_BLOCK_SAMPLES`] samples.
+#[derive(Clone, Copy)]
+struct Block {
+    number: u64,
+    rms: f32,
+    level: level::Level,
+}
+
+impl Block {
+    fn of(number: u64, samples: &[f32]) -> Self {
+        Self {
+            number,
+            rms: rms(samples),
+            level: level::Level::of(samples),
+        }
+    }
 }
 
 /// The live tiles of a recording that has its saved sound.
@@ -190,7 +207,7 @@ pub(super) fn take_run(state: AppState, t: &Target, first: u64) -> Option<(Run, 
     let from = (first as i64 * COLUMNS as i64 - CONTEXT as i64) * HOP as i64;
     let base = live_ring_base();
     let mut input = vec![0.0f32; run_samples(tiles_at(t.rate))];
-    let (heard, loudest) = with_live_samples(state.is_tauri, |ring| {
+    with_live_samples(state.is_tauri, |ring| {
         let at = |i: i64| (i - base as i64).clamp(0, ring.len() as i64) as usize;
         let part = &ring[at(from)..at(from + input.len() as i64)];
         let offset = (base as i64 - from).max(0) as usize;
@@ -198,13 +215,20 @@ pub(super) fn take_run(state: AppState, t: &Target, first: u64) -> Option<(Run, 
             input[offset..offset + part.len()].copy_from_slice(part);
         }
         let blocks = (LOUDEST_S * f64::from(t.rate) / RMS_BLOCK_SAMPLES as f64).ceil() as usize;
-        let loudest = SESSION.with_borrow_mut(|s| loudest(&mut s.levels, base, ring, blocks));
-        (rms(part), loudest)
+        SESSION.with_borrow_mut(|s| {
+            measure(&mut s.levels, base, ring, blocks);
+            // The newest block isn't whole yet.
+            let newest = (base + ring.len() as u64) / RMS_BLOCK_SAMPLES;
+            let newest = Block::of(newest, &ring[at((newest * RMS_BLOCK_SAMPLES) as i64)..]);
+            let loudest = (s.levels.iter().map(|b| b.rms)).fold(rms(part), f32::max);
+            let level = |k: i64| {
+                let mut all = s.levels.iter().chain([&newest]);
+                all.find(|b| b.number as i64 == k)
+                    .map(|b| b.level.for_hiss(level::FAST_HISS))
+            };
+            level::apply(&mut input, from, loudest, level);
+        });
     });
-    let level = heard.max(loudest);
-    if level > 1e-9 {
-        input.iter_mut().for_each(|s| *s /= level);
-    }
     let tiles = first..first + tiles_at(t.rate) as u64;
     let columns: Vec<usize> = (tiles.clone())
         .map(|tile| {
@@ -234,19 +258,18 @@ pub(super) fn take_run(state: AppState, t: &Target, first: u64) -> Option<(Run, 
     Some((run, input))
 }
 
-/// The level of the loudest of the last `most` blocks. Measures the blocks of `ring`, which
-/// starts at sample `base`, that are not in `levels` yet.
-fn loudest(levels: &mut VecDeque<(u64, f32)>, base: u64, ring: &[f32], most: usize) -> f32 {
+/// Adds the whole blocks of `ring`, which starts at sample `base`, that are not in `levels`
+/// yet, and keeps the last `most`.
+fn measure(levels: &mut VecDeque<Block>, base: u64, ring: &[f32], most: usize) {
     let first = base.div_ceil(RMS_BLOCK_SAMPLES);
-    let next = levels.back().map_or(first, |&(k, _)| first.max(k + 1));
+    let next = levels.back().map_or(first, |b| first.max(b.number + 1));
     for k in next..(base + ring.len() as u64) / RMS_BLOCK_SAMPLES {
         let at = (k * RMS_BLOCK_SAMPLES - base) as usize;
-        levels.push_back((k, rms(&ring[at..at + RMS_BLOCK_SAMPLES as usize])));
+        levels.push_back(Block::of(k, &ring[at..at + RMS_BLOCK_SAMPLES as usize]));
     }
     while levels.len() > most.max(1) {
         levels.pop_front();
     }
-    levels.iter().map(|&(_, level)| level).fold(0.0, f32::max)
 }
 
 impl Run {
@@ -395,7 +418,11 @@ mod tests {
     }
 
     #[test]
-    fn the_level_is_that_of_the_loudest_of_the_last_blocks() {
+    fn the_levels_are_those_of_the_last_blocks() {
+        let loudest = |levels: &mut VecDeque<Block>, base, ring: &[f32], most| {
+            measure(levels, base, ring, most);
+            levels.iter().map(|b| b.rms).fold(0.0, f32::max)
+        };
         let block = RMS_BLOCK_SAMPLES as usize;
         let mut levels = VecDeque::new();
         let mut ring = vec![0.5; block];

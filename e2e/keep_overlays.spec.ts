@@ -17,6 +17,7 @@ import {
   expectSpecies,
   openV3,
   openWithModels,
+  pickV3,
   starts,
   status,
   storeModels,
@@ -878,6 +879,7 @@ test.describe("a classifier set", () => {
       route.fulfill({ contentType: "text/javascript", body: `(${fakeWorker.toString()})(${JSON.stringify(stuck)});` }),
     );
     await page.goto("/");
+    await pickV3(page);
     await openIn(page, file, null);
     await openTab(page, "Calls");
     await expect(page.locator(".cd-recording")).toContainText("1 species, 1 window", { timeout: 30_000 });
@@ -927,6 +929,7 @@ test.describe("a classifier set", () => {
     expect(await times()).toEqual([3, 6, 9].map((t) => [id(3, 10), t, t + 3]));
     // The results are gone after a reload, the annotations are not.
     await page.goto("/");
+    await pickV3(page);
     await openIn(page, file, null);
     await expect.poll(async () => (await annotations(page)).length).toBe(3);
     await keep(10, 18);

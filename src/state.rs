@@ -2239,6 +2239,9 @@ pub struct CallDetectionState {
     /// The method picked in the tab. Picking one never downloads or runs
     /// anything; the in-built detector runs on its own, the others on request.
     pub method: DetectionMethod,
+    /// The user picked `method`. Until then it follows the open recording
+    /// (`crate::detection_method`). Session only.
+    pub method_picked: bool,
     /// The BattyBirdNET region picked in the tab: "Auto" (the region for the
     /// recording's place), all regions, or one region.
     pub bat_pick: crate::classifier::BatPick,
@@ -2316,7 +2319,8 @@ pub enum DetectionMethod {
     /// Perch 2.0: birds, frogs, insects, some mammals and everyday sounds.
     Perch,
     /// BirdNET+ V3.0: birds, insects, frogs, mammals and some other sounds.
-    /// The method a session starts with (the user's choice, 2026-12-02:
+    /// The method for recordings under 96 kHz and for live sound, until the
+    /// user picks one (`crate::detection_method`; the user's choice, 2026-12-02:
     /// Birds and bats stays an option until its bat boxes improve).
     #[default]
     BirdNetV3,
@@ -2464,6 +2468,8 @@ pub struct CallFiguresState {
     pub without_bats: Option<crate::pip::focus::SoundId>,
     /// The call shown in the tab, with the species' typical call over it.
     pub shown: Option<std::sync::Arc<crate::call_figures::ShownCall>>,
+    /// The figure in the tab that the pointer is on, shown in the picture.
+    pub pointed: Option<std::sync::Arc<crate::call_figures::Pointed>>,
 }
 
 /// Project (.batproj) state.
@@ -4160,6 +4166,7 @@ impl AppState {
                 scan_generation: 0,
                 progress: 0.0,
                 method: DetectionMethod::default(),
+                method_picked: false,
                 bat_pick: crate::classifier::BatPick::Auto,
                 min_confidence: Method::BirdNet.info().default_min_confidence,
                 perch_min_confidence: Method::Perch.info().default_min_confidence,
@@ -4935,7 +4942,7 @@ impl AppState {
             .call_detection
             .scanned()
             .with(|s| s.as_ref().map(|s| s.channels))?;
-        (crate::channel_choice::measured(*self, channels.file) == channels).then_some(channels.file)
+        (crate::channel_choice::searched(*self, channels.file) == channels).then_some(channels.file)
     }
 
     /// True when the "Call detection" overlay is shown for the method picked

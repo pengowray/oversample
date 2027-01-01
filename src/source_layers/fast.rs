@@ -239,7 +239,7 @@ pub async fn compute(
     wanted: impl Fn() -> bool,
 ) -> Result<Option<Vec<Vec<u8>>>, worker::Failure> {
     let from = (first as i64 * COLUMNS as i64 - CONTEXT as i64) * HOP as i64;
-    let Some(samples) = super::chunk(t, from, RUN_SAMPLES).await else {
+    let Some(samples) = super::chunk(t, from, RUN_SAMPLES, super::level::FAST_HISS).await else {
         return Ok(None);
     };
     if !wanted() {

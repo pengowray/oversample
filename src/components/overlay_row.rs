@@ -4,9 +4,12 @@
 //! of a switch reads and writes the same state.
 //!
 //!   ┌───────────────────────────────────────────┐
-//!   │ Call detection results     ◖●  [Keep]  ⚙ │  the switch and its text are
-//!   │ 7 bat calls, 1 call train · In-b…        │  one button; the gear opens
+//!   │ ≣ Call detection results   ◖●  [Keep]  ⚙ │  the switch and its text are
+//!   │   7 bat calls, 1 call train · In-b…      │  one button; the gear opens
 //!   └───────────────────────────────────────────┘  the overlay's settings
+//!
+//! The icon is the one of the Layers menu and its Overlay buttons: these
+//! switches are the same as those. In a list of overlays it is in the heading.
 //!
 //! Keep is only on the rows whose marks are regions (`keep_button`).
 
@@ -34,6 +37,9 @@ pub fn OverlayRow(
     /// Leave out Keep: the place has its own.
     #[prop(optional)]
     no_keep: bool,
+    /// Leave out the icon: the list's heading has it.
+    #[prop(optional)]
+    no_icon: bool,
 ) -> impl IntoView {
     let state = expect_context::<AppState>();
     let on = move || overlay.shown(state);
@@ -54,6 +60,7 @@ pub fn OverlayRow(
                     overlay.set_shown(state, !overlay.shown_untracked(state));
                 }
             >
+                {(!no_icon).then(|| view! { <Icon kind=Icon::Layers class="overlay-row-icon" /> })}
                 <span class="overlay-row-text">
                     <span class="overlay-row-name">{name}</span>
                     {move || note().map(|n| {
@@ -174,12 +181,15 @@ pub fn OtherOverlays() -> impl IntoView {
     view! {
         <Show when=move || !others().is_empty()>
             <div class="setting-group other-overlays">
-                <div class="setting-group-title">"Other overlays"</div>
+                <div class="setting-group-title">
+                    <Icon kind=Icon::Layers class="overlay-title-icon" />
+                    "Other overlays"
+                </div>
                 <div class="overlay-list">
                     <For
                         each=others
                         key=|o| *o
-                        children=move |o| view! { <OverlayRow overlay=o /> }
+                        children=move |o| view! { <OverlayRow overlay=o no_icon=true /> }
                     />
                 </div>
             </div>

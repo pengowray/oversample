@@ -31,8 +31,9 @@ import {
 
 /**
  * Call detection and the classifiers read the channels chosen in the Ch menu
- * of a file with more than 2 channels. For a file with 1 or 2 channels they
- * read the mono mix whichever channel is chosen.
+ * of a file with more than 2 channels. Of a stereo file the in-built detector
+ * reads the chosen channel, and the classifiers the mono mix whichever channel
+ * is chosen.
  *
  * Surround left and surround right of the test file have bat calls at
  * different frequencies and a low tone each. The other channels have noise
@@ -267,14 +268,13 @@ async function chooseStereo(page: Page, name: string) {
   await page.waitForTimeout(500);
 }
 
-test("the boxes of a stereo file are searched once, and the list has the calls of the chosen channel", async ({ page }) => {
+test("in a stereo file the list, the boxes and the trains are of the chosen channel", async ({ page }) => {
   test.setTimeout(120_000);
   await openBats(page, "two.wav");
   await expectListed(page, "left and right");
-  // A new search makes a new fold.
-  const trains = page.locator('.cd-fold[data-fold="trains"]');
-  const before = await trains.locator(".cd-fold-head").textContent();
-  await trains.evaluate((t) => t.setAttribute("data-first", ""));
+  await expectDrawn(page, "left and right");
+  const counts = new Map<string, string>();
+  const trains = page.locator('.cd-fold[data-fold="trains"] .cd-fold-head');
   for (const [name, has] of [
     ["Left", "left"],
     ["Right", "right"],
@@ -283,9 +283,11 @@ test("the boxes of a stereo file are searched once, and the list has the calls o
   ]) {
     await chooseStereo(page, name);
     await expectListed(page, has);
-    await expectDrawn(page, "left and right");
-    await expect(page.locator('.cd-fold[data-first] .cd-fold-head')).toHaveText(before!);
+    await expectDrawn(page, has);
+    counts.set(name, (await trains.textContent())!);
   }
+  const nTrains = (name: string) => parseInt(counts.get(name)!);
+  expect(nTrains("Mono (L+R)")).toBe(nTrains("Left") + nTrains("Right"));
 });
 
 /** The results of the channels now chosen. */

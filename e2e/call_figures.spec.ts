@@ -181,6 +181,46 @@ test("a call has its name and figures, and the row of calls has its interval", a
   expect(errors).toEqual([]);
 });
 
+test("a figure under the pointer is shown in the picture, also while the marks are off", async ({ page }) => {
+  const errors = await open(page, "calls.wav", calls(0.6));
+  await expect(openCall(page)).toBeVisible({ timeout: 30_000 });
+  const away = () => page.mouse.move(700, 5);
+  /** The picture when it has stopped changing. */
+  const still = async () => {
+    let last = "";
+    await expect
+      .poll(async () => {
+        const now = await picture(page);
+        const same = now === last;
+        last = now;
+        return same;
+      })
+      .toBe(true);
+    return last;
+  };
+  const row = (name: string) => panel(page).locator(".cf-open .cf-figures tr", { hasText: name });
+  const cells = openCall(page).locator("td");
+  const figures = [
+    cells.nth(3),
+    cells.nth(4),
+    ...["Start", "Knee", "Characteristic", "End", "Sweep", "Above noise"].map(row),
+  ];
+  for (const marks of ["on", "off"]) {
+    if (marks === "off") await panel(page).getByRole("switch").click();
+    await away();
+    const rest = await still();
+    const seen = new Set([rest]);
+    for (const figure of figures) {
+      await figure.hover();
+      await expect.poll(async () => seen.has(await picture(page))).toBe(false);
+      seen.add(await picture(page));
+      await away();
+      await expect.poll(async () => (await picture(page)) === rest).toBe(true);
+    }
+  }
+  expect(errors).toEqual([]);
+});
+
 test("the switch draws and removes the marks", async ({ page }) => {
   await open(page, "calls.wav", calls(0.6));
   await expect(rows(page).first()).toBeVisible({ timeout: 30_000 });

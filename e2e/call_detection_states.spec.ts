@@ -451,6 +451,30 @@ test("BirdNET+ V3.0: the list fits the sidebar in a recording of 2 min 30 s", as
   expect(size[0]).toBe(size[1]);
 });
 
+test("the tab starts with the in-built method in a recording of 96 kHz or more, until a method is picked", async ({ page }) => {
+  const bats = (name: string) => {
+    const file = path.join(dir, name);
+    fs.writeFileSync(file, wav([LEFT], 4, 3));
+    return file;
+  };
+  const method = page.locator(".cd-method-name");
+  await storeModels(page, OPTIONS, V3_FILES);
+  await page.goto("/");
+  await openTab(page, "Calls");
+  await expect(method).toHaveText(V3);
+  await openIn(page, bats("bats.wav"), null);
+  await expect(method).toHaveText("In-built bat call detection");
+  await expect(page.locator(".detection-row").first()).toBeVisible({ timeout: 30_000 });
+  await openIn(page, recording(20), null);
+  await expect(method).toHaveText(V3);
+  await openIn(page, bats("bats2.wav"), null);
+  await expect(method).toHaveText("In-built bat call detection");
+  await pickMethod(page, V3);
+  await openIn(page, bats("bats3.wav"), null);
+  await page.waitForTimeout(500);
+  await expect(method).toHaveText(V3);
+});
+
 test("without a recording the tab says so, and does not ask for an Analyse", async ({ page }) => {
   await storeModels(page, OPTIONS, V3_FILES);
   await page.goto("/");

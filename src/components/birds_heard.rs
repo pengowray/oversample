@@ -232,7 +232,7 @@ fn table(state: AppState, track: Memo<Track>, full: bool) -> impl IntoView {
             let (all, low) = rows.with(|(r, low)| (r.len(), *low));
             (low > LOW_ROWS).then(|| view! {
                 <button class="detection-link-btn heard-more" on:click=move |_| show_all.update(|v| *v = !*v)>
-                    {if show_all.get() { "Show fewer".to_string() } else { format!("Show all ({all})") }}
+                    {if show_all.get() { "Show less".to_string() } else { format!("Show all ({all})") }}
                 </button>
             })
         }}

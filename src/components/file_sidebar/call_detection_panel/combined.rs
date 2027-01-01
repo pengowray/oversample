@@ -1361,7 +1361,7 @@ pub(super) fn CombinedSection() -> impl IntoView {
                             <tr>
                                 <td class="cd-more" colspan="3">
                                     <button class="detection-link-btn" on:click=move |_| show_all.update(|v| *v = !*v)>
-                                        {if show_all.get() { "Show fewer".to_string() } else { format!("Show all ({all})") }}
+                                        {if show_all.get() { "Show less".to_string() } else { format!("Show all ({all})") }}
                                     </button>
                                 </td>
                             </tr>

@@ -314,6 +314,7 @@ pub fn listings() -> Vec<Listing> {
             scan_generation => RESULT,
             progress => RESULT,
             method => In(&["overlays.detections.method"]),
+            method_picked => NotSetting("set when the user picks a method"),
             bat_pick => LeftOut("BattyBirdNET region for a scan: a scan setting, not in the inventory"),
             min_confidence => In(&["overlays.detections.min_confidence_birdnet"]),
             perch_min_confidence => In(&["overlays.detections.min_confidence_perch"]),
@@ -342,6 +343,7 @@ pub fn listings() -> Vec<Listing> {
             chosen => NotSetting("a selection in a list"),
             species => NotSetting("a selection in a list"),
             shown => RESULT,
+            pointed => NotSetting("what the pointer is on"),
         }),
         listing!(VoiceState {
             show_on_spectrogram => In(&["overlays.voice"]),

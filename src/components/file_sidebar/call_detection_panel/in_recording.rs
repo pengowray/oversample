@@ -459,7 +459,7 @@ pub(super) fn in_recording_section(
                                 <tr>
                                     <td class="cd-more" colspan=(cols + 1).to_string()>
                                         <button class="detection-link-btn" on:click=move |_| show_all.update(|v| *v = !*v)>
-                                            {if show_all.get() { "Show fewer".to_string() } else { format!("Show all ({all})") }}
+                                            {if show_all.get() { "Show less".to_string() } else { format!("Show all ({all})") }}
                                         </button>
                                     </td>
                                 </tr>

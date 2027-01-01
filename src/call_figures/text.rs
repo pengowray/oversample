@@ -34,6 +34,16 @@ pub fn rate(khz_per_ms: f64) -> String {
     format!("{}{size}", if khz_per_ms < 0.0 { "\u{2212}" } else { "+" })
 }
 
+/// "1st", "2nd", of harmonics.
+pub fn ordinal(n: u8) -> String {
+    match n {
+        1 => "1st".into(),
+        2 => "2nd".into(),
+        3 => "3rd".into(),
+        n => format!("{n}th"),
+    }
+}
+
 /// "46.9 kHz, 5.1 ms"
 pub fn frequency_and_length(call: &CallFigures) -> String {
     format!(
