@@ -7,7 +7,9 @@ use crate::bat_book::auto_resolve::{country_region, find_species, get_scientific
 use crate::bat_book::call_sketch::{self, CallSketch};
 use crate::bat_book::types::BatBookRegion;
 use crate::call_figures::book::{self, Candidate, Figure, Fit};
-use crate::call_figures::{self, csv, index_shown, text, Compared, Listed, Pointed, ShownCall};
+use crate::call_figures::{
+    self, csv, index_shown, text, Compared, Listed, Pointed, PointedAt, ShownCall,
+};
 use crate::canvas::call_marks::{CallPoint, Measured, TYPICAL_COLOR};
 use crate::components::bat_book_menu::region_text;
 use crate::components::file_sidebar::call_detection_panel::kind_tooltip;
@@ -95,25 +97,73 @@ impl Row {
 /// Shows a figure of a call on the spectrogram, or none.
 type Point = Callback<Option<(Arc<CallFigures>, Measured)>>;
 
+/// The row of the medians that is shown on the spectrogram.
+#[derive(Clone, Copy, PartialEq)]
+enum MedianAt {
+    Figure(usize),
+    Intervals,
+    Buzzes,
+}
+
+impl MedianAt {
+    fn marks(self, calls: &[CallFigures]) -> Option<PointedAt> {
+        let times = |each: Vec<(f64, f64, String)>| {
+            let own = calls.iter().zip(counted(calls)).filter(|(_, c)| *c);
+            let under_hz = own.map(|(c, _)| c.lo_hz).reduce(f32::min)?;
+            Some(PointedAt::Times { each, under_hz })
+        };
+        match self {
+            Self::Figure(i) => {
+                let (row, group) = (&ROWS[i], alike(calls));
+                let is_hz = matches!(row.on, Measured::Peak | Measured::Point(_));
+                let values = group.iter().filter_map(|c| (row.value)(c));
+                let has_range = group.len() >= LEAST_FOR_RANGE;
+                let usual = Spread::of(values).filter(|_| is_hz);
+                Some(PointedAt::Calls {
+                    median_khz: usual.map(|u| u.median),
+                    usual_khz: usual.filter(|_| has_range).map(|u| (u.from, u.to)),
+                    calls: group.into_iter().cloned().collect(),
+                    figure: row.on,
+                })
+            }
+            Self::Intervals => {
+                let gaps = Sequence::of(calls).intervals;
+                let each = calls.iter().zip(gaps).filter_map(|(c, gap)| {
+                    let gap = gap?;
+                    let text = format!("{}\u{a0}ms", text::ms(gap * 1000.0));
+                    Some((c.start_s - gap, c.start_s, text))
+                });
+                times(each.collect())
+            }
+            Self::Buzzes => {
+                let all = buzzes(calls, &Sequence::of(calls));
+                let each = all
+                    .into_iter()
+                    .map(|(a, b)| (a, b, "feeding buzz".to_string()));
+                times(each.collect())
+            }
+        }
+    }
+}
+
 /// For an element with a figure: shows the figure on the spectrogram while the
 /// pointer is on it or it has the keyboard's focus.
-fn shows_on_hover(
-    point: Point,
-    call: &Arc<CallFigures>,
-    figure: Measured,
+fn shows_on_hover<T: Clone + Send + Sync + 'static>(
+    point: Callback<Option<T>>,
+    what: Option<T>,
 ) -> impl leptos::attr::Attribute + Clone {
     use wasm_bindgen::JsCast;
-    let (pointed, focused) = (call.clone(), call.clone());
+    let (pointed, focused) = (what.clone(), what);
     view! {
         <{..}
-            on:pointerenter=move |_| point.run(Some((pointed.clone(), figure)))
+            on:pointerenter=move |_| point.run(pointed.clone())
             on:pointerleave=move |_| point.run(None)
             on:focusin=move |ev: web_sys::FocusEvent| {
                 // A press gives the focus too, and would leave the figure shown
                 // after the pointer has gone.
                 let to = ev.target().and_then(|t| t.dyn_into::<web_sys::Element>().ok());
                 if to.is_some_and(|t| t.matches(":focus-visible").unwrap_or(false)) {
-                    point.run(Some((focused.clone(), figure)));
+                    point.run(focused.clone());
                 }
             }
             on:focusout=move |_| point.run(None)
@@ -227,7 +277,7 @@ fn comparison(point: Point, call: &Arc<CallFigures>, f: &Fit) -> impl IntoView {
         let own = figure.of(call)?;
         let fits = figure.fits(call, f.call)?;
         Some(view! {
-            <tr class="cf-hover" {..shows_on_hover(point, call, r.on)}>
+            <tr class="cf-hover" {..shows_on_hover(point, Some((call.clone(), r.on)))}>
                 <th scope="row">{r.name}</th>
                 <td class="voice-num cf-book">{typical}</td>
                 <td class="voice-num" class:cf-outside=!fits>
@@ -286,17 +336,19 @@ fn median_row(
     state: AppState,
     name: &'static str,
     about: &'static str,
-    median: String,
-    range: Option<String>,
+    (median, range): (String, Option<String>),
+    (point, at): (Callback<Option<MedianAt>>, MedianAt),
 ) -> impl IntoView {
     let explained = format!("{name}: {about}");
     view! {
         <tr
+            class="cf-hover"
             title=about
             on:click=move |ev: web_sys::MouseEvent| off::explain(state, &ev, explained.clone())
+            {..shows_on_hover(point, Some(at))}
         >
             <th scope="row"><button class="voice-name">{name}</button></th>
-            <td class="voice-num">{median}</td>
+            <td class="voice-num cf-median">{median}</td>
             <td class="voice-num cf-all">{range}</td>
         </tr>
     }
@@ -538,19 +590,17 @@ pub(super) fn CallFiguresPanel() -> impl IntoView {
         state.call_figures.shown().set(shown);
     });
     // The figure under the pointer.
-    let point: Point = Callback::new(move |figure: Option<(Arc<CallFigures>, Measured)>| {
+    let show_pointed = move |what: Option<PointedAt>| {
         let sound = list.try_with_untracked(|l| l.as_ref().map(|l| l.part.sound.id()));
-        let pointed = figure.zip(sound.flatten()).map(|((call, figure), sound)| {
-            Arc::new(Pointed {
-                sound,
-                call: call.as_ref().clone(),
-                figure,
-            })
-        });
+        let pointed = what.zip(sound.flatten());
+        let pointed = pointed.map(|(what, sound)| Arc::new(Pointed { sound, what }));
         let was = state.call_figures.pointed();
         if pointed.is_some() || was.try_with_untracked(Option::is_some) == Some(true) {
             let _ = was.try_set(pointed);
         }
+    };
+    let point: Point = Callback::new(move |figure: Option<(Arc<CallFigures>, Measured)>| {
+        show_pointed(figure.map(|(call, figure)| PointedAt::Call(call, figure)));
     });
     on_cleanup(move || {
         let _ = state.call_figures.pointed().try_set(None);
@@ -643,6 +693,22 @@ pub(super) fn CallFiguresPanel() -> impl IntoView {
 
     // What the calls have in common, one by one and as a row of calls.
     let all_medians = RwSignal::new(false);
+    let median_at = RwSignal::new(None::<MedianAt>);
+    let point_median = Callback::new(move |at| {
+        let _ = median_at.try_set(at);
+    });
+    // Also when more calls are found while the pointer stays on the row.
+    Effect::new(move |was: Option<bool>| {
+        let at = median_at.get();
+        let marks = at.and_then(|at| {
+            let calls = list.with(|l| l.as_ref().map(|l| l.calls.clone()))?;
+            at.marks(&calls)
+        });
+        if at.is_some() || was == Some(true) {
+            show_pointed(marks);
+        }
+        at.is_some()
+    });
     let medians = move || {
         let calls = list
             .with(|l| l.as_ref().map(|l| l.calls.clone()))
@@ -650,16 +716,20 @@ pub(super) fn CallFiguresPanel() -> impl IntoView {
         let group = alike(&calls);
         let n = group.len();
         if n < 2 {
+            // The row under the pointer goes away with the table.
+            point_median.run(None);
             return None;
         }
         let all = all_medians.get();
-        let median = |r: &'static Row| {
+        let median = |i: usize| {
+            let r = &ROWS[i];
             let s = Spread::of(group.iter().filter_map(|c| (r.value)(c)))?;
             let range = (n >= LEAST_FOR_RANGE).then(|| range_text(&s, r.write));
-            Some(median_row(state, r.name, r.about, (r.write)(s.median), range).into_any())
+            let values = ((r.write)(s.median), range);
+            let at = (point_median, MedianAt::Figure(i));
+            Some(median_row(state, r.name, r.about, values, at).into_any())
         };
-        let (first, rest) = ROWS.split_at(IN_LIST);
-        let mut rows: Vec<AnyView> = first.iter().filter_map(median).collect();
+        let mut rows: Vec<AnyView> = (0..IN_LIST).filter_map(median).collect();
 
         let row = Sequence::of(&calls);
         let gaps = Spread::of(row.intervals.iter().flatten().map(|s| s * 1000.0));
@@ -670,19 +740,21 @@ pub(super) fn CallFiguresPanel() -> impl IntoView {
                 state,
                 "Interval, ms",
                 "The time from the start of a call to the start of the next one. Longer gaps than 0.6 s are left out.",
-                text::ms(gaps.median),
-                range,
+                (text::ms(gaps.median), range),
+                (point_median, MedianAt::Intervals),
             ).into_any());
         }
         if all {
-            rows.extend(rest.iter().filter_map(median));
+            rows.extend((IN_LIST..ROWS.len()).filter_map(median));
         }
-        let single = |name, about, value: Option<String>| {
+        let single = |name, about, value: Option<String>, at: Option<MedianAt>| {
             let explained = format!("{name}: {about}");
             view! {
                 <tr
+                    class:cf-hover=at.is_some()
                     title=about
                     on:click=move |ev: web_sys::MouseEvent| off::explain(state, &ev, explained.clone())
+                    {..shows_on_hover(point_median, at)}
                 >
                     <th scope="row"><button class="voice-name">{name}</button></th>
                     {match value {
@@ -700,11 +772,13 @@ pub(super) fn CallFiguresPanel() -> impl IntoView {
                     "Calls per second",
                     "1 second divided by the median interval.",
                     Some(format!("{:.1}", 1000.0 / gaps.median)),
+                    None,
                 ));
                 rows.push(single(
                     "Duty cycle",
                     "The share of the time that the calls take up.",
                     Some(format!("{:.0}%", share * 100.0)),
+                    None,
                 ));
             }
             // One that was found is worth a row at any time.
@@ -717,6 +791,7 @@ pub(super) fn CallFiguresPanel() -> impl IntoView {
                         [(from, to)] => Some(format_time_range_short(*from, *to)),
                         all => Some(format!("{} found", all.len())),
                     },
+                    (!buzzes.is_empty()).then_some(MedianAt::Buzzes),
                 ));
             }
         }
@@ -912,7 +987,7 @@ pub(super) fn CallFiguresPanel() -> impl IntoView {
                     class="cf-hover"
                     title=about
                     on:click=move |ev: web_sys::MouseEvent| off::explain(state, &ev, explained.clone())
-                    {..shows_on_hover(point, &c, r.on)}
+                    {..shows_on_hover(point, Some((c.clone(), r.on)))}
                 >
                     <th scope="row">
                         <button class="voice-name">
@@ -931,7 +1006,7 @@ pub(super) fn CallFiguresPanel() -> impl IntoView {
                 <tr
                     class="cf-hover"
                     title="The figures are of the measured harmonic. The others have their level against it."
-                    {..shows_on_hover(point, &c, Measured::Harmonics)}
+                    {..shows_on_hover(point, Some((c.clone(), Measured::Harmonics)))}
                 >
                     <th scope="row">"Harmonics"</th>
                     <td class="voice-num">
@@ -1023,10 +1098,10 @@ pub(super) fn CallFiguresPanel() -> impl IntoView {
                             <span class="cf-name">{text::name(&c)}</span>
                             {phase.map(|p| view! { <span class="cf-phase">{p}</span> })}
                         </td>
-                        <td class="detection-col-num" {..shows_on_hover(point, &c, Measured::Peak)}>
+                        <td class="detection-col-num" {..shows_on_hover(point, Some((c.clone(), Measured::Peak)))}>
                             {text::khz(f64::from(c.peak_hz))}
                         </td>
-                        <td class="detection-col-num" {..shows_on_hover(point, &c, Measured::Length)}>
+                        <td class="detection-col-num" {..shows_on_hover(point, Some((c.clone(), Measured::Length)))}>
                             {text::ms(c.length_ms())}
                         </td>
                     </tr>
@@ -1149,7 +1224,7 @@ pub(super) fn CallFiguresPanel() -> impl IntoView {
             <div class="cf-panel" style=format!("--cf-typical: {TYPICAL_COLOR}")>
                 <crate::components::overlay_row::OverlayRow
                     overlay=crate::overlays::Overlay::CallFigures
-                    label="Show on spectrogram"
+                    label="On spectrogram"
                     no_settings=true
                 />
                 <div class="part-result" class:old=move || found.is_old()>

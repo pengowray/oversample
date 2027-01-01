@@ -200,10 +200,13 @@ test("a figure under the pointer is shown in the picture, also while the marks a
   };
   const row = (name: string) => panel(page).locator(".cf-open .cf-figures tr", { hasText: name });
   const cells = openCall(page).locator("td");
+  await panel(page).getByRole("button", { name: "More medians" }).click();
   const figures = [
     cells.nth(3),
     cells.nth(4),
     ...["Start", "Knee", "Characteristic", "End", "Sweep", "Above noise"].map(row),
+    // Of all calls in view.
+    ...["Length", "Peak", "Interval", "Start", "Sweep"].map((name) => median(page, name)),
   ];
   for (const marks of ["on", "off"]) {
     if (marks === "off") await panel(page).getByRole("switch").click();

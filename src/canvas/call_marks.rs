@@ -7,13 +7,14 @@
 //! the tab's table has beside their names. A species' typical call is a dashed
 //! line.
 //!
-//! [`draw_pointed`] shows one figure of a call, while the pointer is on it in
-//! the tab.
+//! [`draw_pointed`] shows one figure of a call, or of all calls, while the
+//! pointer is on it in the tab.
 
-use crate::call_figures::{text, CallPieces, OtherMarks, Pointed, ShownCall};
+use crate::call_figures::{text, CallPieces, OtherMarks, Pointed, PointedAt, ShownCall};
 use crate::canvas::spectrogram_renderer::freq_to_y;
 use crate::canvas::voice_marks::MarksView;
 use crate::dsp::call_shape::{CallFigures, CallsOfPart, PathPoint};
+use std::cell::{Cell, RefCell};
 use std::f64::consts::TAU;
 use web_sys::CanvasRenderingContext2d;
 
@@ -38,6 +39,10 @@ const POINTED_SIZE: f64 = 6.0;
 /// Its lines go on this far beside the call, so that they can be seen when the
 /// call is a pixel wide.
 const POINTED_BESIDE_PX: f64 = 14.0;
+/// The same for a figure of every call, where the calls are near each other.
+const EACH_BESIDE_PX: f64 = 4.0;
+/// The usual range of a frequency.
+const USUAL_BACK: &str = "rgba(255, 225, 77, 0.16)";
 
 /// An annotation of a call starts this near to it.
 const SAME_START_S: f64 = 0.000_5;
@@ -114,10 +119,30 @@ struct Placed {
     right: f64,
 }
 
+impl Placed {
+    fn is_free_of(&self, placed: &[Placed]) -> bool {
+        placed.iter().all(|p| {
+            self.right + 3.0 < p.left
+                || p.right + 3.0 < self.left
+                || (p.top - self.top).abs() >= LABEL_HEIGHT + 1.0
+        })
+    }
+}
+
+/// For a figure of every call: what leaves no room for a call's value.
+#[derive(Default)]
+struct Crowd {
+    placed: RefCell<Vec<Placed>>,
+    /// Where the next call starts.
+    next_x: Cell<f64>,
+}
+
 struct Painter<'a> {
     ctx: &'a CanvasRenderingContext2d,
     view: &'a MarksView,
     others: OtherMarks,
+    /// `None`: one call is pointed at, and its value is always drawn.
+    crowd: Option<Crowd>,
 }
 
 impl Painter<'_> {
@@ -272,12 +297,7 @@ impl Painter<'_> {
             top,
             right: left + width,
         };
-        let is_free = placed.iter().all(|p| {
-            new.right + 3.0 < p.left
-                || p.right + 3.0 < new.left
-                || (p.top - new.top).abs() >= LABEL_HEIGHT + 1.0
-        });
-        if !is_free {
+        if !new.is_free_of(placed) {
             return false;
         }
         let middle = top + LABEL_HEIGHT / 2.0;
@@ -345,7 +365,7 @@ impl Painter<'_> {
     /// One figure of a call: where it is, and its value.
     fn pointed(&self, c: &CallFigures, figure: Measured) {
         let (from, to) = (self.x(c.start_s), self.x(c.end_s));
-        let right = to + POINTED_BESIDE_PX;
+        let right = to + self.beside();
         let at = |after: f32| c.start_s + f64::from(after);
         let sweep = c.sweep.as_ref();
         match figure {
@@ -353,6 +373,11 @@ impl Painter<'_> {
                 let (top, bottom) = (self.y(f64::from(c.hi_hz)), self.y(f64::from(c.lo_hz)));
                 // At the bottom of the view there is no room under the call.
                 let level = (bottom + 14.0).min(self.view.height - 8.0);
+                // On every call, lines up to its top would cover the calls.
+                let top = match self.crowd {
+                    Some(_) => level,
+                    None => top,
+                };
                 self.ctx.begin_path();
                 for x in [from, to] {
                     self.ctx.move_to(x, top - 6.0);
@@ -379,7 +404,11 @@ impl Painter<'_> {
                 let Some((t, hz)) = place else { return };
                 let hz = f64::from(hz);
                 self.frequency(c, t, hz);
-                self.point_as(point, (t, hz), POINTED_SIZE, POINTED_COLOR);
+                let size = match self.crowd {
+                    Some(_) => POINT_SIZE,
+                    None => POINTED_SIZE,
+                };
+                self.point_as(point, (t, hz), size, POINTED_COLOR);
             }
             Measured::Sweep => {
                 let Some(s) = sweep else { return };
@@ -424,8 +453,11 @@ impl Painter<'_> {
     /// A line at `hz` from the frequency scale to the call, which has it at `t`.
     fn frequency(&self, c: &CallFigures, t: f64, hz: f64) {
         let y = self.y(hz);
-        let (from, _) = crate::view_3d::seen_at(self.view.width, y);
-        let right = self.x(c.end_s) + POINTED_BESIDE_PX;
+        let from = match self.crowd {
+            Some(_) => self.x(c.start_s) - self.beside(),
+            None => crate::view_3d::seen_at(self.view.width, y).0,
+        };
+        let right = self.x(c.end_s) + self.beside();
         self.ctx.begin_path();
         self.ctx.move_to(from, y);
         self.ctx.line_to(right, y);
@@ -447,6 +479,12 @@ impl Painter<'_> {
         let width = m.width() + 2.0 * LABEL_PAD;
         let (before, after) = (ends.0 - 9.0 - width, ends.1 + 3.0);
         let half = LABEL_HEIGHT / 2.0;
+        if let Some(crowd) = &self.crowd {
+            if after >= v.axis_width && after + width <= crowd.next_x.get().min(v.width) {
+                self.value_at(text, after, y, width);
+            }
+            return;
+        }
         let over = y - POINTED_SIZE - LABEL_HEIGHT;
         let (left, middle) = if after + width <= v.width {
             (after, y)
@@ -458,13 +496,104 @@ impl Painter<'_> {
             let under = y + POINTED_SIZE + LABEL_HEIGHT;
             (left, if over >= half { over } else { under })
         };
-        let middle = middle.clamp(half, (v.height - half).max(half));
+        self.value_at(text, left, middle, width);
+    }
+
+    /// In a crowd, not over another value.
+    fn value_at(&self, text: &str, left: f64, middle: f64, width: f64) {
+        let half = LABEL_HEIGHT / 2.0;
+        let middle = middle.clamp(half, (self.view.height - half).max(half));
+        if let Some(crowd) = &self.crowd {
+            let new = Placed {
+                left,
+                top: middle - half,
+                right: left + width,
+            };
+            if !new.is_free_of(&crowd.placed.borrow()) {
+                return;
+            }
+            crowd.placed.borrow_mut().push(new);
+        }
         if !crate::view_3d::drawing_marks() {
             self.ctx.set_fill_style_str(LABEL_BACK);
             self.ctx.fill_rect(left, middle - half, width, LABEL_HEIGHT);
         }
         self.ctx.set_fill_style_str(POINTED_COLOR);
         crate::view_3d::fill_text(self.ctx, text, left + LABEL_PAD, middle);
+    }
+
+    /// How far a figure's lines go on beside the call.
+    fn beside(&self) -> f64 {
+        match self.crowd {
+            Some(_) => EACH_BESIDE_PX,
+            None => POINTED_BESIDE_PX,
+        }
+    }
+
+    /// The median as a line over the whole view, on the usual range.
+    fn median(&self, khz: f64, usual_khz: Option<(f64, f64)>) {
+        let y = |khz: f64| self.y(khz * 1000.0);
+        let (left, right) = crate::view_3d::across(self.view.width);
+        if let Some((from, to)) = usual_khz {
+            self.ctx.set_fill_style_str(USUAL_BACK);
+            self.ctx
+                .fill_rect(left, y(to), right - left, y(from) - y(to));
+        }
+        let median = y(khz);
+        self.ctx.begin_path();
+        self.ctx.move_to(left, median);
+        self.ctx.line_to(right, median);
+        self.stroke(POINTED_COLOR, 1.0);
+        let text = format!("median {}\u{a0}kHz", text::khz(khz * 1000.0));
+        let Ok(m) = self.ctx.measure_text(&text) else {
+            return;
+        };
+        if median < 0.0 || median > self.view.height {
+            return;
+        }
+        let from = crate::view_3d::seen_at(self.view.width, median).0;
+        let left = from.max(self.view.axis_width) + 4.0;
+        let middle = Self::text_on_line(median);
+        self.value_at(&text, left, middle, m.width() + 2.0 * LABEL_PAD);
+    }
+
+    /// The middle of a text on a level line. In 3D a text has no dark back, and
+    /// is over the line.
+    fn text_on_line(y: f64) -> f64 {
+        match crate::view_3d::drawing_marks() {
+            true => y - LABEL_HEIGHT * 0.7,
+            false => y,
+        }
+    }
+
+    /// Times as lines with ends, all at one height.
+    fn times<'t>(&self, times: impl Iterator<Item = &'t (f64, f64, String)>, under_hz: f32) {
+        let lowest = self.view.height - LABEL_HEIGHT;
+        let level = (self.y(f64::from(under_hz)) + 1.5 * LABEL_HEIGHT).clamp(LABEL_HEIGHT, lowest);
+        for (from, to, text) in times {
+            let (from, to) = (self.x(*from), self.x(*to));
+            self.ctx.begin_path();
+            self.ctx.move_to(from, level);
+            self.ctx.line_to(to, level);
+            for x in [from, to] {
+                self.ctx.move_to(x, level - 5.0);
+                self.ctx.line_to(x, level + 5.0);
+            }
+            self.stroke(POINTED_COLOR, POINTED_WIDTH);
+            let Ok(m) = self.ctx.measure_text(text) else {
+                continue;
+            };
+            let width = m.width() + 2.0 * LABEL_PAD;
+            let left = (from + to - width) / 2.0;
+            if left >= self.view.axis_width && left + width <= self.view.width {
+                // Under a line that is too short for it, so that both ends are seen.
+                let middle = match width + 12.0 <= to - from {
+                    true => Self::text_on_line(level),
+                    false => level + LABEL_HEIGHT,
+                };
+                self.value_at(text, left, middle, width);
+            }
+        }
     }
 }
 
@@ -488,19 +617,51 @@ pub fn draw_pointed(ctx: &CanvasRenderingContext2d, pointed: &Pointed, view: &Ma
     if view.px_per_sec <= 0.0 || view.max_freq <= view.min_freq {
         return;
     }
-    let c = &pointed.call;
     let ends = crate::view_3d::across(view.width);
     let time_at = |x: f64| view.scroll_s + x / view.px_per_sec;
-    if c.end_s < time_at(ends.0) || c.start_s > time_at(ends.1) {
-        return;
-    }
-    set_up(ctx, view, ends);
-    let p = Painter {
+    let (first, last) = (time_at(ends.0), time_at(ends.1));
+    let in_view = |from: f64, to: f64| to >= first && from <= last;
+    let painter = |crowd| Painter {
         ctx,
         view,
         others: OtherMarks::Hidden,
+        crowd,
     };
-    p.pointed(c, pointed.figure);
+    set_up(ctx, view, ends);
+    match &pointed.what {
+        PointedAt::Call(c, figure) => {
+            if in_view(c.start_s, c.end_s) {
+                painter(None).pointed(c, *figure);
+            }
+        }
+        PointedAt::Calls {
+            calls,
+            figure,
+            median_khz,
+            usual_khz,
+        } => {
+            let p = painter(Some(Crowd::default()));
+            if let Some(khz) = median_khz {
+                p.median(*khz, *usual_khz);
+            }
+            let mut seen = calls
+                .iter()
+                .filter(|c| in_view(c.start_s, c.end_s))
+                .peekable();
+            while let Some(c) = seen.next() {
+                let next = seen.peek().map_or(f64::INFINITY, |n| p.x(n.start_s));
+                if let Some(crowd) = &p.crowd {
+                    crowd.next_x.set(next);
+                }
+                p.pointed(c, *figure);
+            }
+        }
+        PointedAt::Times { each, under_hz } => {
+            let p = painter(Some(Crowd::default()));
+            let seen = each.iter().filter(|(from, to, _)| in_view(*from, *to));
+            p.times(seen, *under_hz);
+        }
+    }
     ctx.restore();
 }
 
@@ -531,6 +692,7 @@ pub fn draw_call_marks(ctx: &CanvasRenderingContext2d, marks: &CallMarks<'_>, vi
         ctx,
         view,
         others: marks.others,
+        crowd: None,
     };
     let mut placed = Vec::new();
     for c in &calls {

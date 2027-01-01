@@ -311,7 +311,7 @@ test("BattyBirdNET without results: the menu hides the call boxes that the in-bu
   await pick("In-built bat call detection");
   await expect(page.locator("tr.detection-row").first()).toBeVisible({ timeout: 30_000 });
   // The names and figures of the calls are an overlay of their own.
-  await page.locator(".cf-panel").getByRole("switch", { name: /^Show on spectrogram/ }).click();
+  await page.locator(".cf-panel").getByRole("switch", { name: /^On spectrogram/ }).click();
   // The boxes of the in-built detector are off at the start, BattyBirdNET's are on.
   const plain = await settled(page);
   await pick("BattyBirdNET");

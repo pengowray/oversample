@@ -9,6 +9,7 @@
 //! view are measured while "Call measurements" is on in the Layers menu, also
 //! while another tab is shown: see [`CallStrip`].
 
+use crate::canvas::call_marks::Measured;
 use crate::canvas::xform_picture::PictureXform;
 use crate::dsp::call_shape::sequence::counted;
 use crate::dsp::call_shape::{CallFigures, CallPiece, CallSettings, CallsOfPart};
@@ -62,8 +63,27 @@ pub struct ShownCall {
 #[derive(Clone, Debug)]
 pub struct Pointed {
     pub sound: SoundId,
-    pub call: CallFigures,
-    pub figure: crate::canvas::call_marks::Measured,
+    pub what: PointedAt,
+}
+
+#[derive(Clone, Debug)]
+pub enum PointedAt {
+    Call(Arc<CallFigures>, Measured),
+    /// A row of the medians: the figure on each of these calls.
+    Calls {
+        calls: Vec<CallFigures>,
+        figure: Measured,
+        /// For a frequency.
+        median_khz: Option<f64>,
+        usual_khz: Option<(f64, f64)>,
+    },
+    /// Intervals and feeding buzzes.
+    Times {
+        /// From and to in seconds, and the text of each.
+        each: Vec<(f64, f64, String)>,
+        /// They are drawn under this frequency: the lowest of the calls.
+        under_hz: f32,
+    },
 }
 
 /// The longest view whose calls are measured. In a longer one a call is less

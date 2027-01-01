@@ -81,7 +81,8 @@
 .voice-table .cf-hover:focus-within:has(:focus-visible) > * {
     background: #1e1e1e;
 }
-.voice-table .cf-hover:hover > .voice-num:last-child {
+.voice-table .cf-hover:hover > .voice-num:last-child:not(.cf-all),
+.voice-table .cf-hover:hover > .cf-median {
     color: #ffe14d;
 }
 /* The mark that this row's point has on the spectrogram. */
