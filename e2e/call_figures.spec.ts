@@ -224,6 +224,32 @@ test("a figure under the pointer is shown in the picture, also while the marks a
   expect(errors).toEqual([]);
 });
 
+test("a median stays shown in the picture when the open call is drawn again", async ({ page }) => {
+  // All of the tab is in view: a press on a call doesn't scroll the medians away.
+  await page.setViewportSize({ width: 1280, height: 1800 });
+  await open(page, "calls.wav", calls(2));
+  await expect(openCall(page)).toBeVisible({ timeout: 30_000 });
+  /** Pixels of the picture in the colour of the figure under the pointer. */
+  const yellow = () =>
+    page.evaluate(() => {
+      const c = document.querySelector<HTMLCanvasElement>(".main-view .chart-stage > canvas")!;
+      const d = c.getContext("2d")!.getImageData(0, 0, c.width, c.height).data;
+      let n = 0;
+      for (let i = 0; i < d.length; i += 4) if (d[i] > 240 && d[i + 1] > 210 && d[i + 2] < 110) n++;
+      return n;
+    });
+  const rest = await yellow();
+  await median(page, "Interval").hover();
+  await expect.poll(yellow).toBeGreaterThan(rest + 100);
+  const was = await openCall(page).innerText();
+  await page.evaluate(() => document.querySelector<HTMLElement>(".cf-list tr.detection-row:not(.selected)")!.click());
+  await expect.poll(async () => (await openCall(page).innerText()) === was).toBe(false);
+  await page.waitForTimeout(500);
+  expect(await yellow()).toBeGreaterThan(rest + 100);
+  await page.mouse.move(700, 5);
+  await expect.poll(yellow).toBeLessThan(rest + 20);
+});
+
 test("the switch draws and removes the marks", async ({ page }) => {
   await open(page, "calls.wav", calls(0.6));
   await expect(rows(page).first()).toBeVisible({ timeout: 30_000 });

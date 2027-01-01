@@ -146,6 +146,19 @@ impl MedianAt {
     }
 }
 
+/// For when the rows of a call go away: the one under the pointer gets no
+/// `pointerleave`. A row of the medians stays shown.
+fn forget_call(state: AppState) {
+    let pointed = state.call_figures.pointed();
+    let is_call = |p: &Option<Arc<Pointed>>| {
+        p.as_ref()
+            .is_some_and(|p| matches!(p.what, PointedAt::Call(..)))
+    };
+    if pointed.try_with_untracked(is_call) == Some(true) {
+        let _ = pointed.try_set(None);
+    }
+}
+
 /// For an element with a figure: shows the figure on the spectrogram while the
 /// pointer is on it or it has the keyboard's focus.
 fn shows_on_hover<T: Clone + Send + Sync + 'static>(
@@ -262,9 +275,9 @@ fn point_mark(point: CallPoint) -> impl IntoView {
 
 /// A call against the typical ranges of one species: a row for each figure
 /// that the book has.
-fn comparison(point: Point, call: &Arc<CallFigures>, f: &Fit) -> impl IntoView {
+fn comparison(state: AppState, point: Point, call: &Arc<CallFigures>, f: &Fit) -> impl IntoView {
     // The row under the pointer can go away with the table.
-    on_cleanup(move || point.run(None));
+    on_cleanup(move || forget_call(state));
     let rows = ROWS.iter().filter_map(|r| {
         let figure = r.figure?;
         let range = figure.range(f.call)?;
@@ -866,7 +879,7 @@ pub(super) fn CallFiguresPanel() -> impl IntoView {
                         {is_own.then(|| view! { <span class="cf-own">" (recording\u{2019}s label)"</span> })}
                     </span>
                 </button>
-                {move || is_on().then(|| comparison(point, &against, &fit))}
+                {move || is_on().then(|| comparison(state, point, &against, &fit))}
             }
         };
         // Folded: the closest few, in a line. A press on one opens the list
@@ -976,7 +989,7 @@ pub(super) fn CallFiguresPanel() -> impl IntoView {
     // Under the open row: what its name means, and its other figures.
     let details = move |c: Arc<CallFigures>, counts: bool, is_marked: bool| {
         // The row under the pointer can go away with the table.
-        on_cleanup(move || point.run(None));
+        on_cleanup(move || forget_call(state));
         let rows = ROWS[IN_LIST..].iter().filter_map(|r| {
             let own = (r.write)((r.value)(&c)?);
             let about = r.about;
