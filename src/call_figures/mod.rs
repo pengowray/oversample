@@ -73,8 +73,7 @@ pub struct CallStrip {
     pub pieces: Signal<CallPieces, LocalStorage>,
     /// The marks are on, and the picture is of the recording's own sound.
     pub shows: Memo<bool>,
-    /// Sounds that are no bat calls have marks too.
-    pub others: Signal<bool>,
+    pub others: Memo<OtherMarks>,
 }
 
 /// The open recording with the channels the tab measures. Tracked.
@@ -118,14 +117,27 @@ pub fn find_settings(state: AppState, sound: &Sound) {
     }
 }
 
-/// Sounds that are no bat calls have marks: the user wants them, or the tab
-/// lists them because it found no bat call. Tracked.
-pub fn marks_others(state: AppState) -> bool {
-    state.call_figures.others().get()
-        || state
-            .call_figures
-            .without_bats()
-            .with(|no_bats| no_bats.is_some() && *no_bats == open_sound(state).map(|s| s.id()))
+/// The marks of sounds that are no bat calls.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OtherMarks {
+    Hidden,
+    /// The user wants them beside the bat calls.
+    Grey,
+    /// The tab lists them as its calls, because it found no bat call.
+    AsCalls,
+}
+
+/// Tracked.
+pub fn marks_others(state: AppState) -> OtherMarks {
+    let instead = state
+        .call_figures
+        .without_bats()
+        .with(|no_bats| no_bats.is_some() && *no_bats == open_sound(state).map(|s| s.id()));
+    match (instead, state.call_figures.others().get()) {
+        (true, _) => OtherMarks::AsCalls,
+        (false, true) => OtherMarks::Grey,
+        (false, false) => OtherMarks::Hidden,
+    }
 }
 
 /// Starts measuring what is in view while the marks are on. Call once.
@@ -159,7 +171,7 @@ pub fn install(state: AppState) {
     provide_context(CallStrip {
         pieces: measured.pieces.into(),
         shows,
-        others: Memo::new(move |_| marks_others(state)).into(),
+        others: Memo::new(move |_| marks_others(state)),
     });
     Effect::new(move |_| {
         if let Some(sound) = sound.get().filter(|_| shows.get()) {

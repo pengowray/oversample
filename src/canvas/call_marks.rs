@@ -7,7 +7,7 @@
 //! the tab's table has beside their names. A species' typical call is a dashed
 //! line.
 
-use crate::call_figures::{text, CallPieces, ShownCall};
+use crate::call_figures::{text, CallPieces, OtherMarks, ShownCall};
 use crate::canvas::spectrogram_renderer::freq_to_y;
 use crate::canvas::voice_marks::MarksView;
 use crate::dsp::call_shape::{CallFigures, CallsOfPart};
@@ -79,16 +79,12 @@ pub struct CallMarks<'a> {
     /// The recording's sample rate.
     pub rate: u32,
     /// Sounds that are no bat calls too.
-    pub others: bool,
+    pub others: OtherMarks,
     /// Where the annotations with a label start, seconds. A kept call has its
     /// name there, and none here.
     pub labelled: &'a [f64],
     /// The call in the open tab.
     pub shown: Option<&'a ShownCall>,
-}
-
-fn is_quiet(c: &CallFigures) -> bool {
-    c.kind.is_some() && !c.is_bat_call()
 }
 
 struct Placed {
@@ -100,6 +96,7 @@ struct Placed {
 struct Painter<'a> {
     ctx: &'a CanvasRenderingContext2d,
     view: &'a MarksView,
+    others: OtherMarks,
 }
 
 impl Painter<'_> {
@@ -164,11 +161,16 @@ impl Painter<'_> {
         self.fill(SHOWN_COLOR);
     }
 
+    /// As in the tab's list: not counted in its medians.
+    fn is_quiet(&self, c: &CallFigures) -> bool {
+        c.is_echo() || (c.is_other() && self.others != OtherMarks::AsCalls)
+    }
+
     fn call(&self, c: &CallFigures, is_shown: bool) {
         let width = (c.end_s - c.start_s) * self.view.px_per_sec;
         let color = match is_shown {
             true => SHOWN_COLOR,
-            false if is_quiet(c) => QUIET_COLOR,
+            false if self.is_quiet(c) => QUIET_COLOR,
             false => OTHER_COLOR,
         };
         let Some(s) = c.sweep.as_ref().filter(|_| width >= LEAST_LINE_PX) else {
@@ -261,7 +263,7 @@ impl Painter<'_> {
         }
         let color = match is_shown {
             true => LABEL_TEXT_SHOWN,
-            false if is_quiet(c) => LABEL_TEXT_QUIET,
+            false if self.is_quiet(c) => LABEL_TEXT_QUIET,
             false => LABEL_TEXT,
         };
         self.ctx.set_fill_style_str(color);
@@ -324,7 +326,7 @@ pub fn draw_call_marks(ctx: &CanvasRenderingContext2d, marks: &CallMarks<'_>, vi
     let shown = marks.shown.map(|s| &s.call);
     let is_shown = |c: &CallFigures| shown.is_some_and(|s| s.start_s == c.start_s);
     let calls: Vec<&CallFigures> = CallsOfPart::all(marks.pieces, marks.rate)
-        .filter(|c| marks.others || !c.is_other())
+        .filter(|c| marks.others != OtherMarks::Hidden || !c.is_other())
         .filter(|c| c.end_s > from && c.start_s < to && !is_shown(c))
         .collect();
     let shown = shown.filter(|c| c.end_s > from && c.start_s < to);
@@ -345,7 +347,11 @@ pub fn draw_call_marks(ctx: &CanvasRenderingContext2d, marks: &CallMarks<'_>, vi
             .iter()
             .any(|t| (t - c.start_s).abs() < SAME_START_S)
     };
-    let p = Painter { ctx, view };
+    let p = Painter {
+        ctx,
+        view,
+        others: marks.others,
+    };
     let mut placed = Vec::new();
     for c in &calls {
         p.call(c, false);
@@ -367,7 +373,7 @@ pub fn draw_call_marks(ctx: &CanvasRenderingContext2d, marks: &CallMarks<'_>, vi
     }
     // Calls before echoes, which get a label where there is room for one.
     for quiet in [false, true] {
-        for c in calls.iter().filter(|c| is_quiet(c) == quiet) {
+        for c in calls.iter().filter(|c| p.is_quiet(c) == quiet) {
             if !is_labelled(c) {
                 p.label(c, false, &mut placed);
             }

@@ -3,7 +3,9 @@
 //! whole video before its first frame.
 
 use super::RenderParams;
-use crate::call_figures::{marks_others, open_sound, settings_known, CallPieces, ShownCall};
+use crate::call_figures::{
+    marks_others, open_sound, settings_known, CallPieces, OtherMarks, ShownCall,
+};
 use crate::canvas::call_marks::{draw_call_marks, CallMarks};
 use crate::canvas::xform_picture::PictureXform;
 use crate::dsp::call_shape::CallsOfPart;
@@ -32,7 +34,7 @@ pub fn wanted(state: AppState) -> bool {
 pub struct ForVideo {
     pieces: CallPieces,
     rate: u32,
-    others: bool,
+    others: OtherMarks,
     /// Where the annotations drawn in the video have a label.
     labelled: Vec<f64>,
     /// The call in the open tab, with the typical call it is compared with.
