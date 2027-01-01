@@ -6,7 +6,7 @@
 use crate::bat_book::call_sketch::{self, Form};
 use crate::bat_book::data::get_manifest;
 use crate::bat_book::types::BatBookRegion;
-use crate::call_figures::book::{self, Candidate, Figure, Fit};
+use crate::call_figures::book::{self, Against, Candidate, Figure, Fit};
 use crate::call_figures::link::{self, Names, OpenCall};
 use crate::call_figures::{
     self, csv, index_shown, text, ComparedCall, Listed, Pointed, PointedAt, ShownCall,
@@ -319,18 +319,31 @@ pub(crate) fn comparison(
             _ => format!("about {typical}"),
         };
         let own = figure.of(call)?;
-        let fits = figure.fits(call, f.call)?;
+        let place = f.of(figure, call)?;
+        let is_constant = figure == Figure::Peak && f.is_constant();
+        let (name, title) = match is_constant {
+            true => ("CF, kHz", Some("Constant frequency")),
+            false => (r.name, None),
+        };
+        let own = match place {
+            Against::NotFound => "not found".to_string(),
+            Against::Higher => format!("over {}", (r.write)(own)),
+            _ => (r.write)(own),
+        };
+        let is_outside = place == Against::Outside;
         let is_one_source = form.is_some_and(|form| form.is_one_source(figure.field()));
         Some(view! {
             <tr class="cf-hover" {..shows_on_hover(point, Some((call.clone(), r.on)))}>
-                <th scope="row">{r.name}</th>
+                <th scope="row" class:cf-long=figure == Figure::Characteristic title=title>
+                    {name}
+                </th>
                 <td class="voice-num cf-book">
                     {typical}
                     {is_one_source.then(|| view! { <span class="cf-range">"1 source"</span> })}
                 </td>
-                <td class="voice-num" class:cf-outside=!fits>
-                    {(r.write)(own)}
-                    {(!fits).then(|| view! { <span class="cf-range">"outside"</span> })}
+                <td class="voice-num" class:cf-outside=is_outside>
+                    {own}
+                    {is_outside.then(|| view! { <span class="cf-range">"outside"</span> })}
                 </td>
             </tr>
         })
@@ -1148,7 +1161,7 @@ pub(super) fn CallFiguresPanel() -> impl IntoView {
                         {name}
                         {(!about.is_empty()).then(|| view! { <span class="cf-known">{about}</span> })}
                     </span>
-                    <span class="cf-fitting">{format!("{fitting} of {of}")}</span>
+                    <span class="cf-fitting">{(of > 0).then(|| format!("{fitting} of {of}"))}</span>
                 </button>
                 {move || is_open().then(|| view! {
                     {comparison(state, point, number, &against, &f, None)}

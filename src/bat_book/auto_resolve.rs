@@ -93,7 +93,7 @@ pub(crate) fn country_region(file: &LoadedFile) -> Option<BatBookRegion> {
 
 /// Extract species scientific name from file metadata.
 /// Tries the species that a synthetic sound imitates, then XC "Scientific name",
-/// then GUANO Species|Manual, then Species|Auto.
+/// then the GUANO fields of [`guano_species`].
 pub(crate) fn get_scientific_name(file: &LoadedFile) -> Option<String> {
     // Source-site metadata
     if let Some(meta) = &file.site_metadata {
@@ -111,23 +111,40 @@ pub(crate) fn get_scientific_name(file: &LoadedFile) -> Option<String> {
             }
         }
     }
-    // GUANO fields
-    if let Some(guano) = &file.audio.metadata.guano {
-        // Prefer manual over auto
-        for key in &["Species|Manual", "Species|Auto"] {
-            if let Some(val) = guano
-                .fields
-                .iter()
-                .find(|(k, _)| k == key)
-                .map(|(_, v)| v.clone())
-            {
-                if !val.is_empty() {
-                    return Some(val);
-                }
-            }
-        }
-    }
-    None
+    guano_species(&file.audio.metadata.guano.as_ref()?.fields).map(|(name, _)| name)
+}
+
+/// Who named the species in a GUANO field.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum NamedBy {
+    Person,
+    Software,
+}
+
+/// The fields of the GUANO standard, each with an older or other spelling.
+const SPECIES_FIELDS: [(&str, NamedBy); 4] = [
+    ("Species Manual ID", NamedBy::Person),
+    ("Species|Manual", NamedBy::Person),
+    ("Species Auto ID", NamedBy::Software),
+    ("Species|Auto", NamedBy::Software),
+];
+
+/// The species in GUANO fields, a person's before a program's. A field can have
+/// several names with commas between them, the main one first.
+pub(crate) fn guano_species(fields: &[(String, String)]) -> Option<(String, NamedBy)> {
+    SPECIES_FIELDS.iter().find_map(|(field, by)| {
+        let (_, value) = fields.iter().find(|(k, _)| k == field)?;
+        let first = value.split(',').next()?.trim();
+        (!first.is_empty()).then(|| (first.to_string(), *by))
+    })
+}
+
+/// Whether software named the species that [`get_scientific_name`] gives.
+pub(crate) fn is_auto_id(file: &LoadedFile) -> bool {
+    let guano = file.audio.metadata.guano.as_ref();
+    let named = guano.and_then(|g| guano_species(&g.fields));
+    let by_software = named.filter(|(_, by)| *by == NamedBy::Software);
+    by_software.is_some_and(|(name, _)| get_scientific_name(file) == Some(name))
 }
 
 /// The region for a position, through the country it is in.
@@ -286,6 +303,22 @@ pub fn find_entry_any_book(species_id: &str) -> Option<super::types::BatBookEntr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn guano_species_reads_the_standards_fields_and_prefers_a_person() {
+        let of = |fields: &[(&str, &str)]| {
+            let own = |(k, v): &(&str, &str)| (k.to_string(), v.to_string());
+            guano_species(&fields.iter().map(own).collect::<Vec<_>>())
+        };
+        let auto = ("Species Auto ID", "Myotis nattereri, Myotis daubentonii");
+        let software = Some(("Myotis nattereri".to_string(), NamedBy::Software));
+        assert_eq!(of(&[auto]), software);
+        assert_eq!(of(&[auto, ("Species Manual ID", "")]), software);
+        let person = Some(("Myotis bechsteinii".to_string(), NamedBy::Person));
+        assert_eq!(of(&[auto, ("Species Manual ID", "Myotis bechsteinii")]), person);
+        assert_eq!(of(&[("Species|Manual", "Myotis bechsteinii")]), person);
+        assert_eq!(of(&[("Note", "bat")]), None);
+    }
 
     /// Metadata (Xeno-canto included) often uses an older genus; it should
     /// still find the merged species.

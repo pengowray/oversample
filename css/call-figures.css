@@ -274,9 +274,17 @@
     margin: 0;
     font-size: 11px;
 }
-.species-text .cf-compare th[scope="row"] {
+.cf-compare th[scope="row"] {
     width: auto;
     white-space: nowrap;
+}
+/* "Characteristic, kHz" leaves no room for the figures on one line. */
+.cf-compare th.cf-long {
+    white-space: normal;
+}
+.cf-compare td.voice-num + td.voice-num,
+.cf-compare th.voice-num + th.voice-num {
+    padding-left: 10px;
 }
 .cf-compare .cf-outside {
     color: #fc6;

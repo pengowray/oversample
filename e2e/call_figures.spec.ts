@@ -362,7 +362,7 @@ test("a species is compared, and only for the recording it was chosen in", async
 });
 
 test("the Calls tab and the Bat book tab have the same species", async ({ page }) => {
-  // Pipistrellus pipistrellus in the metadata, and calls far below its own.
+  // The species in the metadata, as the GUANO standard has it.
   const fields: [string, string][] = [
     ["Loc Position", "51.5 -0.12"],
     ["Species Manual ID", "Pipistrellus pipistrellus"],

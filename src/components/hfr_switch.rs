@@ -12,6 +12,7 @@
 // Replaces the previous `HfrButton` combo, whose left half (the HFR
 // toggle) is the top row of [HfrSwitch] below.
 
+use crate::bat_book::auto_resolve::{self, NamedBy};
 use crate::components::layer_panel::{menu_opt_class, toggle_panel};
 use crate::off::{self, Off};
 use crate::state::store_fields::*;
@@ -170,23 +171,12 @@ fn file_species_source(state: AppState) -> Option<String> {
             return Some(format!("{}: species", meta.site.name()));
         }
     }
-    if let Some(guano) = &file.audio.metadata.guano {
-        if guano
-            .fields
-            .iter()
-            .any(|(k, v)| k == "Species|Manual" && !v.is_empty())
-        {
-            return Some("GUANO: Species (Manual)".to_string());
-        }
-        if guano
-            .fields
-            .iter()
-            .any(|(k, v)| k == "Species|Auto" && !v.is_empty())
-        {
-            return Some("GUANO: Species (Auto)".to_string());
-        }
-    }
-    None
+    let guano = file.audio.metadata.guano.as_ref()?;
+    let (_, by) = auto_resolve::guano_species(&guano.fields)?;
+    Some(match by {
+        NamedBy::Person => "GUANO: Species (Manual)".to_string(),
+        NamedBy::Software => "GUANO: Species (Auto)".to_string(),
+    })
 }
 
 /// The bat-book "current page" selection as (label, lo, hi): the species name

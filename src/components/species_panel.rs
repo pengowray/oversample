@@ -196,6 +196,10 @@ pub fn text_in_card(state: AppState) -> bool {
 pub fn open_species_text(state: AppState) {
     let card = untrack(|| text_in_card(state));
     if card {
+        // On a phone the sidebar would cover the card.
+        if state.status.is_mobile().get_untracked() {
+            state.panels.right_collapsed().set(true);
+        }
         state.bat_book.info_open().set(true);
     } else {
         state.panels.right_collapsed().set(false);

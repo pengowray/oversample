@@ -300,8 +300,9 @@ pub fn choose(state: AppState, sound: &SoundId, call: &CallFigures) {
     state.call_figures.chosen().set(Some(chosen));
 }
 
-/// The place in `calls` of the one to show: the chosen one, else the loudest
-/// of those that are counted, if there is one of a call that `is_same_bat`.
+/// The place in `calls` of the one to show: the chosen one, else the
+/// [`compared::clearest`] of those that are counted, if there is one of a call
+/// that `is_same_bat`.
 pub fn index_shown(
     calls: &[CallFigures],
     chosen_start_s: Option<f64>,
@@ -318,10 +319,8 @@ pub fn index_shown(
     chosen.or_else(|| {
         let counted = counted(calls);
         let first = |i: usize| (counted[i], is_same_bat(&calls[i]));
-        let level = |i: usize| calls[i].level_db.unwrap_or(f32::MIN);
-        (0..calls.len()).max_by(|&a, &b| {
-            let by_level = level(a).total_cmp(&level(b));
-            first(a).cmp(&first(b)).then(by_level)
-        })
+        let best = (0..calls.len()).map(first).max()?;
+        let among = (0..calls.len()).filter(|&i| first(i) == best).collect();
+        compared::clearest(calls, among)
     })
 }

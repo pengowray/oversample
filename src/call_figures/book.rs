@@ -68,10 +68,9 @@ impl Figure {
 
     /// Whether the figure of `call` is in the range of the species' call. `None`
     /// when the book has no number.
-    pub fn fits(self, call: &CallFigures, typical: &SketchCall) -> Option<bool> {
-        let range = self.range(typical)?;
-        let (fits, _) = self.compare(self.of(call)?, range)?;
-        Some(fits || self.is_cut_off(call, range))
+    fn fits(self, call: &CallFigures, typical: &SketchCall) -> Option<bool> {
+        let (fits, _) = self.compare(self.of(call)?, self.range(typical)?)?;
+        Some(fits)
     }
 
     /// The range, or when the book has none, the end of the line drawn for the
@@ -196,7 +195,8 @@ pub struct Fit {
     /// Mean distance from the species' ranges. 0: like its typical call.
     away: f64,
     /// Of the figures that the book has a number for, how many are in the
-    /// species' range, and how many there are.
+    /// species' range, and how many there are. Those that noise hides, or that
+    /// were not found, are not counted.
     pub in_range: (usize, usize),
     /// In the region. `None`: the book doesn't say.
     pub commonness: Option<Commonness>,
@@ -205,6 +205,17 @@ pub struct Fit {
 impl Fit {
     pub fn name(&self) -> &'static str {
         species_name(self.species)
+    }
+
+    /// Its calls stay at one frequency, with a short sweep before and after: those
+    /// of horseshoe, leaf-nosed, mustached and bulldog bats.
+    pub fn is_constant(&self) -> bool {
+        is_constant(self.species)
+    }
+
+    /// Where a figure of `call` is. `None` when the book has no number.
+    pub fn of(&self, figure: Figure, call: &CallFigures) -> Option<Against> {
+        against(self.species, self.call, figure, call)
     }
 
     /// The typical call, laid over `call`. Its name in the picture says when
@@ -258,6 +269,50 @@ pub fn typical_hz(species: &CallSketch) -> Vec<f32> {
     each.map(|khz| (khz * 1000.0) as f32).collect()
 }
 
+/// Where a figure of a call is against the species' range.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Against {
+    In,
+    Outside,
+    /// Noise hides the ends of the call, so that its value is higher than what
+    /// was measured.
+    Higher,
+    /// The closing sweep of a call at a constant frequency is often too quiet to
+    /// be found. What was measured as the end is the constant frequency then.
+    NotFound,
+}
+
+/// A call that ends this near to its constant frequency has no closing sweep.
+/// Nearly all in the book end lower.
+const CLOSING_SWEEP: f32 = 0.97;
+
+fn is_constant(species: &CallSketch) -> bool {
+    matches!(species.call_type.as_str(), "CF-FM" | "CF")
+}
+
+/// The ranking does not use this: without the ends that were not found, or
+/// without the start, the right species of the 27 test recordings of such bats
+/// was not among the first 5 more often (`research/call-figures/rank.py`).
+fn against(
+    species: &CallSketch,
+    typical: &SketchCall,
+    figure: Figure,
+    call: &CallFigures,
+) -> Option<Against> {
+    let fits = figure.fits(call, typical)?;
+    let has_no_end = || {
+        let sweep = call.sweep.as_ref();
+        sweep.is_some_and(|s| s.end_hz > s.flattest.hz * CLOSING_SWEEP)
+    };
+    let is_higher = || figure.range(typical).is_some_and(|r| figure.is_cut_off(call, r));
+    Some(match fits {
+        true => Against::In,
+        false if is_higher() => Against::Higher,
+        false if figure == Figure::End && is_constant(species) && has_no_end() => Against::NotFound,
+        false => Against::Outside,
+    })
+}
+
 /// `call` against one species. `None` when the book has no figures for it.
 pub fn fit(call: &CallFigures, species: &'static CallSketch) -> Option<Fit> {
     species
@@ -274,13 +329,14 @@ pub fn fit(call: &CallFigures, species: &'static CallSketch) -> Option<Fit> {
                     away += if f.is_cut_off(call, &range) { 0.0 } else { d };
                 }
             }
-            let fits = || Figure::ALL.iter().filter_map(|f| f.fits(call, typical));
+            let places = Figure::ALL.map(|f| against(species, typical, f, call));
+            let count = |p: Against| places.iter().filter(|q| **q == Some(p)).count();
             (known > 0).then(|| Fit {
                 species,
                 call: typical,
                 known,
                 away: away / known as f64,
-                in_range: (fits().filter(|f| *f).count(), fits().count()),
+                in_range: (count(Against::In), count(Against::In) + count(Against::Outside)),
                 commonness: None,
             })
         })
@@ -460,6 +516,25 @@ mod tests {
         assert!(!far.unwrap().is_close());
     }
 
+    #[test]
+    fn a_horseshoe_call_without_its_closing_sweep_has_no_end_to_compare() {
+        let id = "rhinolophus_ferrumequinum";
+        let species = call_sketch::for_species(id).unwrap();
+        let mut call = recorded(id);
+        let whole = fit(&call, species).unwrap();
+        assert!(whole.is_constant());
+        assert_eq!(whole.of(Figure::End, &call), Some(Against::In));
+        let sweep = call.sweep.as_mut().unwrap();
+        sweep.end_hz = sweep.flattest.hz;
+        let cut = fit(&call, species).unwrap();
+        assert_eq!(cut.of(Figure::End, &call), Some(Against::NotFound));
+        assert_eq!(cut.in_range.1 + 1, whole.in_range.1);
+        // Another bat's call ends where it ends.
+        let other = call_sketch::for_species("pipistrellus_pipistrellus").unwrap();
+        let other = fit(&call, other).unwrap();
+        assert_eq!(other.of(Figure::End, &call), Some(Against::Outside));
+    }
+
     /// A quiet call of Gould's wattled bat from Melbourne, whose ends noise
     /// hides. It was after all species with more figures in the book while this
     /// one had only 2, the length and the characteristic frequency.
@@ -478,9 +553,9 @@ mod tests {
 
         // The length says nothing against it, unless the whole call was seen.
         let typical = fit(&call, call_sketch::for_species(id).unwrap()).unwrap();
-        assert_eq!(Figure::Length.fits(&call, typical.call), Some(true));
+        assert_eq!(typical.of(Figure::Length, &call), Some(Against::Higher));
         call.ends_in_noise = false;
-        assert_eq!(Figure::Length.fits(&call, typical.call), Some(false));
+        assert_eq!(typical.of(Figure::Length, &call), Some(Against::Outside));
     }
 
     /// Which of two species is first for the typical call of `a`.

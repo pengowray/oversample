@@ -220,9 +220,79 @@ impl Compared {
     }
 }
 
+/// Calls of one kind have their peaks within this of each other, as a share.
+const SAME_PEAK: f32 = 0.08;
+
+/// The call to compare with the bat book, of the places `among` in `calls`: the
+/// loudest of the main kind. That is the peak frequency with the most sound
+/// near it, in ms of calls, without calls whose ends noise hides if there are
+/// others. The loudest of all is often a different sound: of 85 kHz calls of a
+/// horseshoe bat with a 17 kHz one among them, it was that one. With this, the
+/// right species was among the first 5 of its region for 65% of the test
+/// recordings, and with the loudest for 61% (`research/call-figures/rank.py`).
+pub fn clearest(calls: &[CallFigures], among: Vec<usize>) -> Option<usize> {
+    let sweeps = |i: &usize| calls[*i].sweep.is_some();
+    let whole = |i: &usize| sweeps(i) && !calls[*i].ends_in_noise;
+    let only = |keep: &dyn Fn(&usize) -> bool| {
+        let some: Vec<usize> = among.iter().copied().filter(|i| keep(i)).collect();
+        (!some.is_empty()).then_some(some)
+    };
+    let mut kept = only(&whole).or_else(|| only(&sweeps)).unwrap_or(among);
+    let peak = |i: usize| calls[i].peak_hz;
+    let level = |i: usize| calls[i].level_db.unwrap_or(f32::MIN);
+    let loudest = |of: &[usize]| {
+        let all = of.iter().copied();
+        all.max_by(|&a, &b| level(a).total_cmp(&level(b)))
+    };
+    if kept.len() < 3 {
+        return loudest(&kept);
+    }
+    kept.sort_by(|&a, &b| peak(a).total_cmp(&peak(b)));
+    // For each call, those near it are a part of the sorted list.
+    let (mut from, mut to, mut ms) = (0, 0, 0.0);
+    let mut main = (0.0, 0..0);
+    for &i in &kept {
+        while to < kept.len() && peak(kept[to]) <= peak(i) * (1.0 + SAME_PEAK) {
+            ms += calls[kept[to]].length_ms();
+            to += 1;
+        }
+        while peak(kept[from]) * (1.0 + SAME_PEAK) < peak(i) {
+            ms -= calls[kept[from]].length_ms();
+            from += 1;
+        }
+        if ms > main.0 {
+            main = (ms, from..to);
+        }
+    }
+    loudest(&kept[main.1])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_call_to_compare_is_of_the_main_kind() {
+        let all = |calls: &[CallFigures]| clearest(calls, (0..calls.len()).collect());
+        let bat = [(0.1, 85.0, -40.0), (0.2, 84.0, -35.0), (0.3, 86.0, -45.0)];
+        let mut calls: Vec<_> = bat.iter().map(|&(t, khz, db)| call(t, khz, db)).collect();
+        assert_eq!(all(&calls), Some(1));
+        // A louder sound at another frequency.
+        calls.push(call(0.4, 17.0, -10.0));
+        assert_eq!(all(&calls), Some(1));
+        // One long call counts for more than several short ones.
+        calls.push(call(0.5, 50.0, -50.0));
+        calls[4].end_s = calls[4].start_s + 0.040;
+        assert_eq!(all(&calls), Some(4));
+        calls[4].end_s = calls[4].start_s + 0.004;
+        // A call whose ends noise hides, only when there is no other.
+        calls[1].ends_in_noise = true;
+        assert_eq!(all(&calls[..3]), Some(0));
+        assert_eq!(all(&calls[1..2]), Some(0));
+        // Of two calls, the louder.
+        assert_eq!(all(&calls[2..4]), Some(1));
+        assert_eq!(all(&[]), None);
+    }
     use crate::dsp::call_detect::CallKind;
     use crate::dsp::call_shape::{Place, Shape, Sweep};
 

@@ -3,7 +3,9 @@
 
 use super::compared::{Compared, Label};
 use super::{book, open_sound};
-use crate::bat_book::auto_resolve::{country_region, find_species, get_scientific_name};
+use crate::bat_book::auto_resolve::{
+    country_region, find_species, get_scientific_name, is_auto_id, NamedBy,
+};
 use crate::bat_book::call_sketch;
 use crate::bat_book::types::{BatSpecies, Commonness};
 use crate::components::bat_book_menu::{detected_species, follow_calls};
@@ -34,13 +36,24 @@ pub fn open_call(state: AppState) -> Option<Arc<OpenCall>> {
     (is_here && book::has_typical(&open.call)).then_some(open)
 }
 
-/// The bat book species that the open recording's metadata names. Tracked.
-pub fn in_metadata(state: AppState) -> Option<&'static BatSpecies> {
+/// The bat book species that the open recording's metadata names, and whether
+/// a person or software named it. Tracked.
+fn named_in_metadata(state: AppState) -> Option<(&'static BatSpecies, NamedBy)> {
     let index = state.library.current_index().get()?;
     state.library.files().with(|files| {
         let file = files.get(index)?;
-        find_species(&get_scientific_name(file)?, country_region(file))
+        let species = find_species(&get_scientific_name(file)?, country_region(file))?;
+        let by = match is_auto_id(file) {
+            true => NamedBy::Software,
+            false => NamedBy::Person,
+        };
+        Some((species, by))
     })
+}
+
+/// The bat book species that the open recording's metadata names. Tracked.
+pub fn in_metadata(state: AppState) -> Option<&'static BatSpecies> {
+    named_in_metadata(state).map(|(species, _)| species)
 }
 
 /// The species that the user chose for the calls of the recording. Tracked.
@@ -102,7 +115,8 @@ pub fn chosen_in_book(state: AppState, id: &str) {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Known {
     pub commonness: Option<Commonness>,
-    pub in_metadata: bool,
+    /// The metadata names it.
+    pub in_metadata: Option<NamedBy>,
     /// The classifiers that found it.
     pub found_by: Vec<&'static str>,
 }
@@ -112,17 +126,24 @@ impl Known {
     pub fn sentence(&self) -> Option<String> {
         let found = (!self.found_by.is_empty())
             .then(|| format!("etected by {}", self.found_by.join(" and ")));
-        match (self.in_metadata, found) {
-            (true, Some(found)) => Some(format!("Named in the metadata, d{found}")),
-            (true, None) => Some("Named in the metadata".to_string()),
-            (false, found) => found.map(|found| format!("D{found}")),
+        let named = self.in_metadata.map(|by| match by {
+            NamedBy::Person => "Named in the metadata",
+            NamedBy::Software => "Named in the metadata (auto ID)",
+        });
+        match (named, found) {
+            (Some(named), Some(found)) => Some(format!("{named}, d{found}")),
+            (Some(named), None) => Some(named.to_string()),
+            (None, found) => found.map(|found| format!("D{found}")),
         }
     }
 
     /// "common · metadata"
     pub fn text(&self) -> String {
         let common = self.commonness.map(|c| c.label().to_lowercase());
-        let named = self.in_metadata.then(|| "metadata".to_string());
+        let named = self.in_metadata.map(|by| match by {
+            NamedBy::Person => "metadata".to_string(),
+            NamedBy::Software => "metadata (auto ID)".to_string(),
+        });
         let found = self.found_by.iter().map(|m| m.to_string());
         let all: Vec<String> = common.into_iter().chain(named).chain(found).collect();
         all.join(" \u{b7} ")
@@ -131,14 +152,14 @@ impl Known {
 
 /// For a list of species. Tracked.
 pub struct Names {
-    metadata: Option<&'static str>,
+    metadata: Option<(&'static str, NamedBy)>,
     found: Vec<(String, Vec<&'static str>)>,
 }
 
 impl Names {
     pub fn of(state: AppState) -> Self {
         Self {
-            metadata: in_metadata(state).map(|s| s.id.as_str()),
+            metadata: named_in_metadata(state).map(|(s, by)| (s.id.as_str(), by)),
             found: detected_species(state),
         }
     }
@@ -147,7 +168,7 @@ impl Names {
         let found = self.found.iter().find(|(s, _)| s == id);
         Known {
             commonness,
-            in_metadata: self.metadata == Some(id),
+            in_metadata: self.metadata.filter(|(s, _)| *s == id).map(|(_, by)| by),
             found_by: found.map_or_else(Vec::new, |(_, by)| by.clone()),
         }
     }

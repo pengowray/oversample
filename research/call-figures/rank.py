@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Where the right species comes when the species of the bat book are sorted by how
-near their typical call is to the loudest call of a recording.
+near their typical call is to one call of a recording: the loudest of the main kind
+(`clearest` in src/call_figures/compared.rs).
 
     nice -n 19 python3 research/call-figures/score.py --redo
     python3 research/call-figures/rank.py
 
 The comparison is that of src/call_figures/book.rs (`fit`, `ranked`).
-The first lines are of all species, without a region. "3 figures in the book" is the
+The first lines are of all species, without a region. "loudest call": with the
+loudest of all calls instead, as until 2027-01-02. "3 figures in the book" is the
 order until 2027-01-01: species with fewer were after all others, so a species with
 only a length and a characteristic frequency, as many Australian ones have, was never
 found. "outside first" sorts by how many figures are outside the species' ranges.
@@ -101,6 +103,19 @@ def outside_first(fits):
     return sorted(fits, key=lambda n: (fits[n][1] < 3, fits[n][1] - fits[n][0], fits[n][2]))
 
 
+
+
+def clearest(calls):
+    """The call to compare, as in src/call_figures/compared.rs."""
+    kept = [c for c in calls if not c["ends_in_noise"]] or calls
+    loudest = lambda some: max(some, key=lambda c: c["level_db"])
+    if len(kept) < 3:
+        return loudest(kept)
+    near = lambda c: [d for d in kept if max(c["peak_hz"], d["peak_hz"]) <= 1.08 * min(c["peak_hz"], d["peak_hz"])]
+    ms = lambda c: sum(d["end_s"] - d["start_s"] for d in near(c))
+    return loudest(near(max(sorted(kept, key=lambda c: c["peak_hz"]), key=ms)))
+
+
 places = collections.defaultdict(list)
 sizes = []
 for path, rows in json.load(open(score.CACHE)).items():
@@ -108,11 +123,14 @@ for path, rows in json.load(open(score.CACHE)).items():
     calls = [r["call"] for r in rows if r["call"]["sweep"] and score.is_bat_call(r["call"])]
     if own not in score.BOOK or not calls:
         continue
-    call = max(calls, key=lambda c: c["level_db"])
+    call = clearest(calls)
+    loudest = max(calls, key=lambda c: c["level_db"])
+    other = {n: f for n, s in score.BOOK.items() if (f := compare(score.figures(loudest), s, loudest["ends_in_noise"]))}
     figures = score.figures(call)
     fits = {n: f for n, s in score.BOOK.items() if (f := compare(figures, s, call["ends_in_noise"]))}
     before = {n: f for n, s in score.BOOK.items() if (f := compare(figures, s, drawn=False))}
     places["used"].append(order(fits).index(own))
+    places["loudest call"].append(order(other).index(own))
     places["3 figures in the book"].append(order(before).index(own) if own in before else math.inf)
     places["outside first"].append(outside_first(fits).index(own))
     if near := species_near(path):
@@ -120,6 +138,7 @@ for path, rows in json.load(open(score.CACHE)).items():
         place = lambda names: names.index(own) if own in names else math.inf
         inside = lambda all: {n: f for n, f in all.items() if n in near}
         places["region: used"].append(place(order(inside(fits), near)))
+        places["region: loudest call"].append(place(order(inside(other), near)))
         places["region: any commonness"].append(place(order(inside(fits))))
         places["region: 3 figures"].append(place(order(inside(before))))
         sizes.append(len(near))
