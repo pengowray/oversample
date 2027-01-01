@@ -23,7 +23,6 @@ FIGURES = [
     ("flattest", "characteristic_khz", 0.03, 0.1),
     ("end", "end_khz", 0.03, 0.1),
 ]
-FAINT_DB = 15
 
 
 def compare(figures, species):
@@ -80,7 +79,7 @@ places = collections.defaultdict(list)
 sizes = []
 for path, rows in json.load(open(score.CACHE)).items():
     own = score.species(pathlib.Path(path))
-    calls = [r["call"] for r in rows if r["call"]["sweep"] and r["call"]["over_noise_db"] >= FAINT_DB]
+    calls = [r["call"] for r in rows if r["call"]["sweep"] and score.is_bat_call(r["call"])]
     if own not in score.BOOK or not calls:
         continue
     figures = score.figures(max(calls, key=lambda c: c["level_db"]))

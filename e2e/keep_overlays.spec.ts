@@ -107,7 +107,7 @@ async function openBursts(page: Page) {
 
 const menu = (page: Page) => page.locator(".layer-panel .overlay-list").first();
 const detectionsRow = (page: Page) => menu(page).locator('.overlay-row[data-overlay="Detections"]');
-const keptSet = (page: Page, id = "calls-4") => page.locator(`.kept-set[data-kept="${id}"]`);
+const keptSet = (page: Page, id = "calls-5") => page.locator(`.kept-set[data-kept="${id}"]`);
 
 async function keepFromMenu(page: Page) {
   await page.locator(".overlays-btn").click();
@@ -178,7 +178,7 @@ test("Keep on the Call detection results row keeps the results with a record, wh
   // The record is in the saved file.
   await expect
     .poll(async () => (await saved(page)).find((t) => t.includes("bursts.wav")) ?? "")
-    .toMatch(/generated:\n- id: calls-4\n {2}made_at: /);
+    .toMatch(/generated:\n- id: calls-5\n {2}made_at: /);
   const text = (await saved(page)).find((t) => t.includes("bursts.wav"))!;
   expect(text).toContain("threshold_db: 12");
   expect(text).toContain("what: calls");
@@ -397,6 +397,50 @@ test("a BattyBirdNET set names each model file, and its region once", async ({ p
   await expect(allRow("Region").locator("td").last()).toHaveText("All");
 });
 
+test("a set of an earlier version of Call measurements says why it can't be made again", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
+  await open(page, "bursts.wav", burstWav());
+  await openAnnotationFiles(page);
+  const made = "2026-12-31T01:02:03.000Z";
+  const text = [
+    "version: 4",
+    "id: older",
+    "app_version: 0.5.645",
+    "file_identity:",
+    "  filename: bursts.wav",
+    "  file_size: 576044",
+    "annotations:",
+    "- id: c1",
+    "  type: Region",
+    "  time_start: 2.0",
+    "  time_end: 2.01",
+    "  label: FM",
+    "  tags: [auto=call-figures-2]",
+    `  created_at: ${made}`,
+    `  modified_at: ${made}`,
+    "generated:",
+    "- id: call-figures-2",
+    `  made_at: ${made}`,
+    "  app_version: 0.5.645",
+    "  sample_rate_hz: 48000",
+    "  channels: [1]",
+    "  kept: {what: calls}",
+    "  settings: {}",
+    "",
+  ].join("\n");
+  const [chooser] = await Promise.all([
+    page.waitForEvent("filechooser"),
+    page.locator(".export-section-body button", { hasText: "Import .batm/.json" }).click(),
+  ]);
+  await chooser.setFiles({ name: "bursts.wav.batm", mimeType: "text/yaml", buffer: Buffer.from(text) });
+  const set = keptSet(page, "call-figures-2");
+  await expect(set).toContainText("Call measurements");
+  await expect(set).toContainText(
+    "made by an earlier version of Call measurements. Press Keep in the Call measurements tab for a new set.",
+  );
+});
+
 test.describe("on a touch screen", () => {
   test.use({ hasTouch: true });
 
@@ -500,7 +544,7 @@ test("an exported .batm keeps the record, and importing it brings the record bac
   ]);
   const file = await download.path();
   const text = fs.readFileSync(file!, "utf8");
-  expect(text).toMatch(/generated:\n- id: calls-4\n/);
+  expect(text).toMatch(/generated:\n- id: calls-5\n/);
   expect(text).toContain("channels:\n  - 1\n");
 
   await keptSet(page).locator(".kept-set-remove").click();

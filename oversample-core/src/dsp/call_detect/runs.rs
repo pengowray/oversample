@@ -44,11 +44,13 @@ pub struct DetectionRun {
 /// Fill in [`DetectionRun::median_step_s`]; `run.calls` must be in time
 /// order.
 fn set_median_step(run: &mut DetectionRun, calls: &[DetectedCall]) {
-    let mut steps: Vec<f64> = run
-        .calls
-        .windows(2)
-        .filter_map(|w| Some(calls.get(w[1])?.start_s - calls.get(w[0])?.start_s))
+    // An echo is part of its call here: it makes the boxes no more crowded.
+    let in_run = run.calls.iter().filter_map(|&i| calls.get(i));
+    let starts: Vec<f64> = in_run
+        .filter(|c| run.kind == CallKind::Echo || c.kind != CallKind::Echo)
+        .map(|c| c.start_s)
         .collect();
+    let mut steps: Vec<f64> = starts.windows(2).map(|w| w[1] - w[0]).collect();
     run.median_step_s = if steps.is_empty() {
         0.0
     } else {
@@ -58,15 +60,15 @@ fn set_median_step(run: &mut DetectionRun, calls: &[DetectedCall]) {
 }
 
 /// Group the detections in `calls` (in time order, as a scan gives them)
-/// that are not bat calls ([`CallKind::Bat`], [`CallKind::Single`]) into
-/// runs; see the module documentation.
+/// that are not bat calls ([`CallKind::Bat`], [`CallKind::Single`]) or their
+/// echoes into runs; see the module documentation.
 pub fn group_runs(
     calls: &[DetectedCall],
     max_gap_s: f64,
     max_freq_step_hz: f32,
 ) -> Vec<DetectionRun> {
     group_runs_of(calls, max_gap_s, max_freq_step_hz, |_, c| {
-        !matches!(c.kind, CallKind::Bat | CallKind::Single)
+        !matches!(c.kind, CallKind::Bat | CallKind::Single | CallKind::Echo)
     })
 }
 
@@ -139,7 +141,7 @@ pub fn group_runs_of(
 /// frequency are joined (two bats calling over each other, or one train the
 /// grouping split), and each bat call outside every train
 /// ([`CallKind::Single`] included) whose middle is inside a group's box
-/// joins that group. A group's kind is [`CallKind::Bat`], and its `calls`
+/// joins that group, and so do their echoes. A group's kind is [`CallKind::Bat`], and its `calls`
 /// are in time order. Calls that end up in no group are left out.
 ///
 /// `trains` index into `calls`, as [`super::group_trains`] gives them.
@@ -185,7 +187,7 @@ pub fn group_bat_calls(calls: &[DetectedCall], trains: &[CallTrain]) -> Vec<Dete
     // Groups are in start order: for each stray call, look at the groups
     // that start before its middle.
     for (i, c) in calls.iter().enumerate() {
-        if in_train[i] || !matches!(c.kind, CallKind::Bat | CallKind::Single) {
+        if in_train[i] || !matches!(c.kind, CallKind::Bat | CallKind::Single | CallKind::Echo) {
             continue;
         }
         let mid = 0.5 * (c.start_s + c.end_s);
@@ -232,6 +234,7 @@ mod tests {
             kind,
             contour: Vec::new(),
             steady_s: 0.0,
+            gaps: Vec::new(),
         }
     }
 

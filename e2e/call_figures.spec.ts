@@ -1,4 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
+import { spawnSync } from "child_process";
 import fs from "fs";
 
 /**
@@ -57,6 +58,31 @@ const calls = (seconds: number) => {
     return noise() + 0.4 * edge * Math.sin(phase(at));
   });
 };
+
+/** One sound of `ms` ms at `hz` that starts at `from` s, with soft ends. */
+const tone = (t: number, from: number, ms: number, hz: (u: number) => number, level: number) => {
+  const at = (t - from) * 1000;
+  if (at < 0 || at >= ms) return 0;
+  // The mean of `hz` up to here gives the phase of a linear sweep.
+  const mean = (hz(0) + hz(at / ms)) / 2;
+  const edge = Math.min(1, at / 0.4, (ms - at) / 0.4);
+  return level * edge * Math.sin(2 * Math.PI * mean * (t - from));
+};
+
+/**
+ * Four calls from 60 to 40 kHz, each with an echo that is 20 dB quieter, then a
+ * sound at 9 kHz, which is no bat call.
+ */
+const mixed = () =>
+  wav(1, (t) => {
+    const down = (u: number) => 60_000 - 20_000 * u;
+    let v = noise();
+    for (let i = 0; i < 4; i++) {
+      v += tone(t, 0.2 + 0.1 * i, 5, down, 0.3) + tone(t, 0.212 + 0.1 * i, 5, down, 0.03);
+    }
+    const low = Math.sin(Math.PI * Math.min(1, Math.max(0, (t - 0.8) / 0.03))) ** 2;
+    return v + 0.3 * low * Math.sin(2 * Math.PI * 9_000 * t);
+  });
 
 const panel = (page: Page) => page.locator(".cf-panel");
 const row = (page: Page, name: string) => panel(page).locator(".cf-figures").first().locator("tr", { hasText: name });
@@ -216,6 +242,68 @@ test("kept calls are annotations with their name and figures", async ({ page }) 
   const list = page.locator(".right-sidebar");
   await expect(list).toContainText("5 calls");
   await expect(list).toContainText(/FM-QCF, 4[56]\.\d\u00a0kHz, [56]\.\d\u00a0ms/);
+});
+
+const names = (page: Page) =>
+  panel(page).locator(".cf-list tbody tr .detection-col-kind").allInnerTexts();
+
+test("echoes are grey and not counted, and other sounds are listed on request", async ({ page }) => {
+  await open(page, "mixed.wav", mixed());
+  await expect.poll(() => count(page), { timeout: 30_000 }).toBe(8);
+  expect(await names(page)).toEqual(["FM", "Echo", "FM", "Echo", "FM", "Echo", "FM", "Echo"]);
+  await expect(panel(page).locator(".cf-list .cf-quiet")).toHaveCount(4);
+  await expect(panel(page).locator(".cf-figures thead").first()).toContainText("Median of 4");
+  await expect(panel(page).locator(".cf-sequence tr", { hasText: "Interval" })).toContainText("100");
+
+  // An echo says what it is.
+  await panel(page).locator(".cf-list tbody tr").nth(1).click();
+  await expect(panel(page).locator(".cf-name")).toHaveText("Echo");
+  await expect(panel(page)).toContainText("Left out of the medians and the sequence.");
+
+  const others = panel(page).locator(".cf-others");
+  await expect(others).toContainText("1 other sound left out");
+  await others.getByRole("button", { name: "Show" }).click();
+  await expect.poll(() => count(page)).toBe(9);
+  await expect(panel(page).locator(".cf-list .cf-quiet")).toHaveCount(5);
+  await expect(panel(page).locator(".cf-figures thead").first()).toContainText("Median of 4");
+  await expect(others).toContainText("1 other sound included");
+});
+
+test("without a bat call the other sounds are listed, and the tab says so", async ({ page }) => {
+  const low = (t: number) => {
+    const at = (t - 0.3) / 0.03;
+    return at > 0 && at < 1 ? 0.3 * Math.sin(Math.PI * at) ** 2 * Math.sin(2 * Math.PI * 9_000 * t) : 0;
+  };
+  await open(page, "low.wav", wav(0.6, (t) => noise() + low(t)));
+  await expect.poll(() => count(page), { timeout: 30_000 }).toBe(1);
+  await expect(panel(page)).toContainText("No bat calls found. Other sounds are listed.");
+  await expect(panel(page).locator(".cf-others")).toHaveCount(0);
+});
+
+test("both tabs have the same calls", async ({ page }) => {
+  await open(page, "mixed.wav", mixed());
+  await expect.poll(() => count(page), { timeout: 30_000 }).toBe(8);
+  await page.locator(".right-sidebar .sidebar-tab-dropdown").click();
+  await page.locator(".sidebar-tab-option", { hasText: "Call detection" }).dispatchEvent("mousedown");
+  await page.locator(".cd-method-btn").click();
+  await page
+    .locator(".cd-method-opt .preset-main")
+    .getByText("In-built bat call detection", { exact: true })
+    .click();
+  const detected = () =>
+    page.evaluate(() => JSON.parse((window as any).__oversample_results())?.detected?.calls ?? 0);
+  await expect.poll(detected, { timeout: 30_000 }).toBe(8);
+});
+
+test("calls in an MP3 are found, up to the encoder's cutoff", async ({ page }) => {
+  const made = spawnSync(
+    "ffmpeg",
+    ["-loglevel", "error", "-i", "pipe:0", "-b:a", "192k", "-f", "mp3", "pipe:1"],
+    { input: wav(2, (t) => noise() + [0, 1, 2, 3].reduce((v, i) => v + tone(t, 0.3 + 0.11 * i * (1 + i / 20), 12, (u) => 18_000 - 1_000 * u, 0.3), 0)) },
+  );
+  test.skip(made.status !== 0, "ffmpeg is not installed");
+  await open(page, "calls.mp3", made.stdout);
+  await expect.poll(() => count(page), { timeout: 30_000 }).toBeGreaterThanOrEqual(4);
 });
 
 test("noise alone has no calls, and the message says where they were looked for", async ({ page }) => {

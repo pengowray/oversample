@@ -1,11 +1,12 @@
 //! The table of calls as a CSV file.
 
-use crate::dsp::call_shape::sequence::{intervals, phases, Phase};
+use crate::call_annotations::kind_label;
+use crate::dsp::call_shape::sequence::{Phase, Sequence};
 use crate::dsp::call_shape::CallFigures;
 
 /// Units are in the names, so that a spreadsheet or script needs no other
 /// text. Hz and seconds are as the recording is read.
-const COLUMNS: &str = "file,call,start_s,end_s,length_ms,name,peak_khz,start_khz,knee_khz,\
+const COLUMNS: &str = "file,call,start_s,end_s,length_ms,kind,name,peak_khz,start_khz,knee_khz,\
 characteristic_khz,end_khz,lowest_khz,highest_khz,sweep_rate_khz_per_ms,\
 characteristic_rate_khz_per_ms,knee_at_ms,characteristic_at_ms,interval_ms,part_of,\
 measured_harmonic,other_harmonics_db,level_dbfs,over_noise_db,ends_hidden_by_noise";
@@ -14,7 +15,7 @@ measured_harmonic,other_harmonics_db,level_dbfs,over_noise_db,ends_hidden_by_noi
 pub fn table(file: &str, calls: &[CallFigures]) -> String {
     let mut out = String::from(COLUMNS);
     out.push_str("\r\n");
-    let (gaps, phases) = (intervals(calls), phases(calls));
+    let row = Sequence::of(calls);
     for (i, c) in calls.iter().enumerate() {
         let khz = |hz: f32| format!("{:.2}", hz / 1000.0);
         let or_none = |v: Option<String>| v.unwrap_or_default();
@@ -32,7 +33,8 @@ pub fn table(file: &str, calls: &[CallFigures]) -> String {
             format!("{:.5}", c.start_s),
             format!("{:.5}", c.end_s),
             format!("{:.3}", c.length_ms()),
-            super::text::name(c.shape).to_string(),
+            c.kind.map_or("", kind_label).to_string(),
+            super::text::shape_name(c.shape).to_string(),
             khz(c.peak_hz),
             or_none(s.map(|s| khz(s.start_hz))),
             or_none(s.and_then(|s| s.knee).map(|k| khz(k.hz))),
@@ -47,8 +49,8 @@ pub fn table(file: &str, calls: &[CallFigures]) -> String {
                     .map(|k| format!("{:.3}", k.at_s * 1000.0)),
             ),
             or_none(s.map(|s| format!("{:.3}", s.flattest.at_s * 1000.0))),
-            or_none(gaps[i].map(|g| format!("{:.2}", g * 1000.0))),
-            match phases[i] {
+            or_none(row.intervals[i].map(|g| format!("{:.2}", g * 1000.0))),
+            match row.phases[i] {
                 Some(Phase::Approach) => "approach",
                 Some(Phase::Buzz) => "feeding buzz",
                 None => "",
@@ -56,7 +58,7 @@ pub fn table(file: &str, calls: &[CallFigures]) -> String {
             .to_string(),
             or_none(s.and_then(|s| s.harmonic).map(|h| h.to_string())),
             or_none(harmonics),
-            format!("{:.1}", c.level_db),
+            or_none(c.level_db.map(|db| format!("{db:.1}"))),
             format!("{:.1}", c.over_noise_db),
             if c.ends_in_noise { "yes" } else { "no" }.to_string(),
         ];
@@ -98,11 +100,13 @@ pub fn file_name(recording: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dsp::call_detect::CallKind;
     use crate::dsp::call_shape::Shape;
 
     #[test]
     fn each_line_has_every_column() {
         let click = CallFigures {
+            kind: Some(CallKind::Single),
             start_s: 1.0,
             end_s: 1.0002,
             shape: Shape::Click,
@@ -110,7 +114,7 @@ mod tests {
             lo_hz: 20_000.0,
             hi_hz: 90_000.0,
             loudest_at_s: 0.0,
-            level_db: -12.0,
+            level_db: Some(-12.0),
             over_noise_db: 30.0,
             ends_in_noise: false,
             sweep: None,
@@ -119,7 +123,7 @@ mod tests {
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[0].split(',').count(), lines[1].split(',').count());
-        assert!(lines[1].starts_with("a.wav,1,1.00000,1.00020,0.200,Click,40.00,,"));
+        assert!(lines[1].starts_with("a.wav,1,1.00000,1.00020,0.200,Single call,Click,40.00,,"));
     }
 
     #[test]

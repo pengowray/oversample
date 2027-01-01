@@ -3,11 +3,13 @@
 //! Build: `cargo build --release -p oversample-core --example call_figures`
 //! Run:   `target/release/examples/call_figures [--from S] [--secs S] file.wav ...`
 //!
-//! Reads the first channel. Scored against the bat book by
+//! Reads the first channel. `kind` is what the call detector takes the sound for
+//! (none under its band). Scored against the bat book by
 //! `research/call-figures/score.py`.
 
 use oversample_core::audio::loader;
-use oversample_core::dsp::call_shape::calls_in;
+use oversample_core::dsp::call_detect::{scan_params_for, CallScanParams, SearchSettings};
+use oversample_core::dsp::call_shape::{calls_in, CallSettings};
 use oversample_core::dsp::pulse_find::PulseBand;
 use serde_json::json;
 
@@ -22,12 +24,16 @@ fn main() {
                 Ok((samples, rate)) => {
                     let at = |s: f64| ((s * f64::from(rate)) as usize).min(samples.len());
                     let part = samples[at(from)..at(from + secs)].to_vec();
-                    let band = PulseBand {
+                    let is_lossy = path.ends_with(".mp3") || path.ends_with(".ogg");
+                    let params = CallScanParams::default();
+                    let params = scan_params_for(&part, rate, is_lossy, &params);
+                    let seen = PulseBand {
                         lo_hz: 10_000.0,
                         hi_hz: rate as f32 / 2.0,
                     };
+                    let settings = CallSettings::new(SearchSettings::new(&params), seen, rate);
                     let began = std::time::Instant::now();
-                    let calls = calls_in(part, rate, band);
+                    let calls = calls_in(part, rate, &settings);
                     let took = began.elapsed().as_secs_f64();
                     for c in &calls {
                         println!("{}", json!({ "file": path, "rate": rate, "call": c }));

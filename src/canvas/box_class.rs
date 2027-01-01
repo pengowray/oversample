@@ -3,7 +3,7 @@
 //! - Animal: a bird, bat, insect, frog or mammal call. A solid line with a
 //!   dark edge under it, a light fill when picked, and a bright label.
 //! - Noise: anything else the detectors found: tones, electrical pulses,
-//!   clicks and rustles (often handling noise), engines. A dashed grey line,
+//!   clicks and rustles (often handling noise), engines, echoes of calls. A dashed grey line,
 //!   no fill, and a muted label.
 //!
 //! The difference is the line (solid or dashed) and fill, not only the
@@ -23,6 +23,7 @@ pub enum BoxClass {
 /// calls; the rest are noise. An Audible detection ("probably a bird, voice
 /// or footstep") is noise here because it is in the bat band only as a side
 /// effect of a louder sound below it; the bird boxes show the bird itself.
+/// An echo of a call is not a call, and is grey so that it isn't counted as one.
 pub fn call_class(kind: CallKind) -> BoxClass {
     match kind {
         CallKind::Bat | CallKind::Single => BoxClass::Animal,
@@ -30,7 +31,8 @@ pub fn call_class(kind: CallKind) -> BoxClass {
         | CallKind::PeriodicPulse
         | CallKind::Broadband
         | CallKind::TooLow
-        | CallKind::Audible => BoxClass::Noise,
+        | CallKind::Audible
+        | CallKind::Echo => BoxClass::Noise,
     }
 }
 

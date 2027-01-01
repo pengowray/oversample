@@ -2460,8 +2460,11 @@ pub struct CallFiguresState {
     /// The bat book species to compare with, and the file it was chosen for.
     /// `None`: the one that the recording is labelled with.
     pub species: Option<crate::call_figures::Compared>,
-    /// Sounds near the noise are listed and drawn too. For the session.
-    pub faint: bool,
+    /// Sounds that are no bat calls are listed and drawn too. For the session.
+    pub others: bool,
+    /// The recording for which the tab lists other sounds because it found no
+    /// bat call in the part.
+    pub without_bats: Option<crate::pip::focus::SoundId>,
     /// The call shown in the tab, with the species' typical call over it.
     pub shown: Option<std::sync::Arc<crate::call_figures::ShownCall>>,
 }

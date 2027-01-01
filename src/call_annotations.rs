@@ -45,6 +45,7 @@ pub fn kind_label(kind: CallKind) -> &'static str {
         CallKind::Broadband => "Broadband noise",
         CallKind::TooLow => "Low frequency",
         CallKind::Audible => "Audible sound",
+        CallKind::Echo => "Echo",
     }
 }
 
@@ -289,8 +290,8 @@ pub fn remove_annotations_where(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use oversample_core::erased_sort::SortErased;
     use oversample_core::dsp::call_detect::{group_trains, CallEvent, TrainParams};
+    use oversample_core::erased_sort::SortErased;
 
     fn call(at_s: f64, khz: f32, kind: CallKind) -> DetectedCall {
         let fs = 192_000.0;
@@ -310,6 +311,7 @@ mod tests {
             kind,
             contour: Vec::new(),
             steady_s: 0.0,
+            gaps: Vec::new(),
         }
     }
 
@@ -575,6 +577,7 @@ mod tests {
             CallKind::Broadband,
             CallKind::TooLow,
             CallKind::Audible,
+            CallKind::Echo,
         ];
         let names: std::collections::HashSet<_> = kinds.iter().map(|&k| kind_label(k)).collect();
         assert_eq!(names.len(), kinds.len());

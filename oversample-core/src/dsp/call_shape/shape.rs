@@ -49,6 +49,8 @@ pub enum Shape {
     /// Up and down, or more turns.
     Turns,
     Click,
+    /// Its path could not be followed.
+    Unclear,
 }
 
 /// A stretch of a path that is the flattest one.

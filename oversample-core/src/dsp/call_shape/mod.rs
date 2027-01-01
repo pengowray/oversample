@@ -2,205 +2,358 @@
 //! which frequency to which, how steep, where it is flattest, which
 //! harmonics, and what the shape is called.
 //!
-//! [`pulse_find`](super::pulse_find) finds the sounds, [`trace`] follows the
+//! [`call_detect`](super::call_detect) finds the sounds, [`trace`] follows the
 //! frequency of each, [`figures`] reads the numbers off that path, [`shape`]
-//! names it, and [`sequence`] measures a row of calls.
+//! names it, and [`sequence`] measures a row of calls. Measuring never adds,
+//! removes, joins or splits a sound, so every list of calls in the app has the
+//! same ones. Sounds under the detector's band come from
+//! [`pulse_find`](super::pulse_find).
 
 pub mod figures;
 pub mod sequence;
 pub mod shape;
 pub mod trace;
 
+use super::call_detect::pieces::{in_order, is_in, DetectedCalls, PARTS};
+use super::call_detect::{CallScanParams, DetectedCall, SearchSettings};
 use super::pulse_find::{Pulse, PulseBand, Pulses};
 use crate::measure::worker::Wire;
-use crate::measure::{Cut, Measure, NoPause, Pace, PieceSound, Pieces};
+use crate::measure::{Cut, Measure, NoPause, Pace, PieceSound, Pieces, Span};
 use figures::{measure, Rough};
 pub use figures::{CallFigures, Harmonic, PathPoint, Place, Sweep};
+use serde::{Deserialize, Serialize};
 pub use shape::Shape;
+use std::sync::Arc;
 
-/// A sound less than this over the noise beside it is faint, dB. Noise hides
-/// so much of it that its length and name say little, and noise itself has
-/// short moments up to about here.
-pub const FAINT_DB: f32 = 15.0;
+/// A sound under the detector's band that is less than this over the noise
+/// beside it is left out, dB. The detector has a threshold of its own.
+const LEAST_LOW_DB: f32 = 15.0;
+/// Lower sounds are looked for in a band at least this wide, Hz.
+const LEAST_LOW_HZ: f32 = 1_000.0;
+/// A low sound that reaches this near to the detector's band is the lower end
+/// of a sound that the detector has found, Hz.
+const NEAR_BAND_HZ: f32 = 1_000.0;
+
+/// What the calls of a part depend on.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CallSettings {
+    pub search: SearchSettings,
+    /// Where sounds under the detector's band are looked for.
+    pub low: Option<PulseBand>,
+}
+
+impl CallSettings {
+    /// `seen`: the frequencies on screen. Under the detector's band only those
+    /// are searched.
+    pub fn new(search: SearchSettings, seen: PulseBand, rate: u32) -> Self {
+        let band = search.params().band_hz(rate as f32);
+        let low = PulseBand {
+            lo_hz: seen.lo_hz,
+            hi_hz: band.map_or(seen.hi_hz, |(lo, _)| seen.hi_hz.min(lo)),
+        };
+        Self {
+            search,
+            low: (low.hi_hz - low.lo_hz >= LEAST_LOW_HZ).then_some(low),
+        }
+    }
+
+    /// The lowest and highest frequency searched, Hz.
+    pub fn range_hz(&self, rate: u32) -> Option<(f32, f32)> {
+        let band = self.search.params().band_hz(rate as f32);
+        let low = self.low.map(|l| (l.lo_hz, l.hi_hz));
+        match (low, band) {
+            (Some(l), Some(b)) => Some((l.0, b.1)),
+            (one, other) => one.or(other),
+        }
+    }
+}
 
 /// Which of the sounds found in a part are wanted.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Which {
     /// Only with their peak in these frequencies, Hz.
     pub within: Option<(f64, f64)>,
-    /// Those under [`FAINT_DB`] too.
-    pub faint: bool,
+    /// Also those that are probably no bat calls and no echoes of one. Without
+    /// any bat call they are all there is, and always wanted.
+    pub others: bool,
 }
 
-/// The calls of a part.
+/// The calls of a part, in time order.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Calls {
     pub calls: Vec<CallFigures>,
-    /// How many sounds are faint. They are in `calls` only when wanted.
-    pub faint: usize,
+    /// How many sounds are probably no bat calls and no echoes of one.
+    pub others: usize,
+    /// They are in `calls`.
+    pub with_others: bool,
+}
+
+/// A detected sound, with the samples it is at. They tell whether two pieces
+/// have the same one.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Detected {
+    at: (u64, u64),
+    figures: CallFigures,
+}
+
+/// The sounds of a piece.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct CallPiece {
+    detected: Vec<Detected>,
+    /// Those under the detector's band.
+    low: Vec<CallFigures>,
 }
 
 /// The calls of a part, found and measured.
 pub struct CallsOfPart;
 
+impl CallsOfPart {
+    /// All sounds of `pieces` that are in the samples `start..end`, each once:
+    /// the detected ones, then the lower ones.
+    fn of(
+        pieces: &[(Span, Arc<CallPiece>)],
+        (start, end): (u64, u64),
+        rate: u32,
+    ) -> impl Iterator<Item = &CallFigures> {
+        let secs = |at: u64| at as f64 / f64::from(rate);
+        let (from, to) = (secs(start), secs(end));
+        let detected = in_order(pieces, searched(rate), |p| &p.detected, |d| d.at);
+        detected
+            .filter(move |d| is_in(d.at, start, end))
+            .map(|d| &d.figures)
+            .chain(
+                pieces
+                    .iter()
+                    .flat_map(|(_, p)| &p.low)
+                    .filter(move |c| c.end_s > from && c.start_s < to),
+            )
+    }
+
+    /// All sounds of `pieces`, each once. `rate`: the sound's sample rate.
+    pub fn all(pieces: &[(Span, Arc<CallPiece>)], rate: u32) -> impl Iterator<Item = &CallFigures> {
+        Self::of(pieces, (0, u64::MAX), rate)
+    }
+}
+
 impl Measure for CallsOfPart {
     const NAME: &'static str = "calls of part";
     const WIRE: Option<Wire<Self>> = Some(Wire::long());
-    /// Where the finder looks.
-    type Settings = PulseBand;
+    type Settings = CallSettings;
     type Join = Which;
-    type Piece = Vec<CallFigures>;
+    type Piece = CallPiece;
     type Out = Calls;
 
-    fn cut(band: &PulseBand, rate: u32, total: u64) -> Cut {
-        Pulses::cut(band, rate, total)
+    /// A piece is a part of one of the detector's, so that the figures of a
+    /// short selection don't wait for those of 8 s. Each reads all that the detector needs for the piece of
+    /// [`DetectedCalls`] around it, so the calls are the same ones.
+    fn cut(settings: &CallSettings, rate: u32, total: u64) -> Cut {
+        let whole = DetectedCalls::cut(&settings.search, rate, total);
+        let len = whole.len / PARTS;
+        Cut {
+            len,
+            lead: whole.lead + whole.len - len,
+            trail: whole.trail + whole.len - len,
+            edges: whole.edges,
+        }
     }
 
     async fn piece(
-        band: &PulseBand,
+        settings: &CallSettings,
         sound: &PieceSound<'_>,
         pace: &impl Pace,
-    ) -> Option<Vec<CallFigures>> {
-        let pulses = Pulses::piece(band, sound, pace).await?;
+    ) -> Option<CallPiece> {
+        let whole = DetectedCalls::cut(&settings.search, sound.rate, sound.total);
+        let own = sound.span;
+        let around = whole.plan(own.start, own.end, sound.total);
+        let found = match around.first() {
+            Some(&span) => {
+                let part = part_of(sound, span);
+                let part = PieceSound {
+                    span,
+                    views: &part,
+                    ..*sound
+                };
+                DetectedCalls::piece(&settings.search, &part, pace).await?
+            }
+            None => Vec::new(),
+        };
         let rate = f64::from(sound.rate);
         let first_s = sound.span.from as f64 / rate;
-        let call = |p: &Found, before: Option<&Pulse>, after: Option<&Pulse>| {
-            let mut rough = rough(&p.pulse, before, after, first_s, band, rate);
-            let gaps = p.gaps.iter();
-            rough.gaps = gaps.map(|g| (g.0 - first_s, g.1 - first_s)).collect();
-            measure(&sound.views[0], sound.rate, first_s, &rough)
-        };
-        let mut out: Vec<(Found, CallFigures)> = Vec::with_capacity(pulses.len());
-        let mut before: Option<Pulse> = None;
-        for (i, p) in pulses.iter().enumerate() {
-            pace.rest().await?;
-            let after = pulses.get(i + 1);
-            let found = Found::new(*p);
-            let own = call(&found, before.as_ref(), after);
-            before = Some(*p);
-            let Some(own) = own else { continue };
-            if let Some((first, figures)) = out.last().filter(|(_, c)| goes_on(c, &own)) {
-                let whole = first.with(p, (figures.end_s, own.start_s));
-                let earlier = out.len().checked_sub(2).map(|i| out[i].0.pulse);
-                pace.rest().await?;
-                // An echo that overlaps the call ends it earlier. Then the
-                // rest is echo.
-                let least_ms = figures.length_ms().max(own.length_ms()) * 0.9;
-                let latest_s = figures.start_s + 0.002;
-                let all = call(&whole, earlier.as_ref(), after);
-                if let Some(all) = all.filter(|c| c.start_s < latest_s && c.length_ms() > least_ms)
-                {
-                    out.pop();
-                    out.push((whole, all));
-                    continue;
-                }
+        let samples = &sound.views[0];
+        let band = settings.search.params().band_hz(sound.rate as f32);
+        let band = band.map_or((0.0, 0.0), |(lo, hi)| (f64::from(lo), f64::from(hi)));
+        let mut detected = Vec::with_capacity(found.len());
+        for (i, c) in found.iter().enumerate() {
+            let at = (c.event.start_sample, c.event.end_sample);
+            if !is_in(at, own.start, own.end) {
+                continue;
             }
-            out.push((found, own));
+            pace.rest().await?;
+            let beside = (i.checked_sub(1).map(|i| &found[i]), found.get(i + 1));
+            let rough = rough_of_call(c, beside, first_s, band, rate);
+            let measured = measure(samples, sound.rate, first_s, &rough);
+            detected.push(Detected {
+                at,
+                figures: match measured {
+                    Some(figures) => CallFigures {
+                        kind: Some(c.kind),
+                        ..figures
+                    },
+                    None => unmeasured(c),
+                },
+            });
         }
-        Some(out.into_iter().map(|(_, c)| c).collect())
+        let low = match settings.low {
+            Some(band) => lower(band, &found, sound, pace).await?,
+            None => Vec::new(),
+        };
+        Some(CallPiece { detected, low })
     }
 
-    fn bytes(piece: &Vec<CallFigures>) -> usize {
-        piece.iter().map(CallFigures::bytes).sum()
+    fn bytes(piece: &CallPiece) -> usize {
+        let detected = piece.detected.iter().map(|d| &d.figures);
+        detected.chain(&piece.low).map(CallFigures::bytes).sum()
     }
 
-    fn join(_: &PulseBand, which: &Which, pieces: &Pieces<'_, Vec<CallFigures>>) -> Calls {
-        let (from, to) = pieces.secs();
-        let in_band = |c: &CallFigures| {
+    fn join(_: &CallSettings, which: &Which, pieces: &Pieces<'_, CallPiece>) -> Calls {
+        let in_band = |c: &&CallFigures| {
             let hz = f64::from(c.peak_hz);
             which.within.is_none_or(|(lo, hi)| (lo..=hi).contains(&hz))
         };
-        let mut calls: Vec<CallFigures> = pieces
-            .pieces
-            .iter()
-            .flat_map(|(_, p)| p.iter())
-            .filter(|c| c.end_s > from && c.start_s < to)
-            .filter(|c| in_band(c))
+        let all: Vec<&CallFigures> =
+            Self::of(pieces.pieces, (pieces.start, pieces.end), pieces.rate)
+                .filter(in_band)
+                .collect();
+        let others = all.iter().filter(|c| c.is_other()).count();
+        let with_others = which.others || !all.iter().any(|c| c.is_bat_call());
+        let mut calls: Vec<CallFigures> = all
+            .into_iter()
+            .filter(|c| with_others || !c.is_other())
             .cloned()
             .collect();
-        let faint = calls.iter().filter(|c| c.is_faint()).count();
-        if !which.faint {
-            calls.retain(|c| !c.is_faint());
+        calls.sort_by(|a, b| a.start_s.total_cmp(&b.start_s));
+        Calls {
+            calls,
+            others,
+            with_others,
         }
-        Calls { calls, faint }
     }
 }
 
-/// The longest gap that an echo makes in a call, seconds. Calls of a feeding
-/// buzz are further apart.
-const ECHO_GAP_S: f64 = 0.003_5;
-/// How much the frequency can differ on the two sides of it.
-const ECHO_GAP_SHARE: f32 = 0.03;
-/// The frequency is not clear this near to a gap either, seconds.
+/// Samples that the detector searches in one go. They depend on the rate alone.
+fn searched(rate: u32) -> u64 {
+    let any = SearchSettings::new(&CallScanParams::default());
+    DetectedCalls::cut(&any, rate, 0).len
+}
+
+/// The samples of `span`, which are all in `sound`.
+fn part_of(sound: &PieceSound<'_>, span: Span) -> [Vec<f32>; 1] {
+    let at = |sample: u64| (sample - sound.span.from) as usize;
+    [sound.views[0][at(span.from)..at(span.to)].to_vec()]
+}
+
+/// The frequency is not clear this near to a gap in a call either, seconds.
 const GAP_EDGE_S: f64 = 0.000_3;
+/// The column that a sound starts or ends in has sound from about this far on
+/// each side.
+const COLUMN_BLUR_S: f64 = 0.000_5;
 
-/// Whether `b` is the rest of the call `a`: an echo that cancels a call for a
-/// moment leaves a gap, and the same frequency goes on after it. A new call
-/// starts at another frequency than the one before ended at, or later.
-///
-/// The rest can have been measured at another harmonic, because the call
-/// before it counts as noise beside it. Then the harmonic at the call's
-/// frequency is the louder one.
-fn goes_on(a: &CallFigures, b: &CallFigures) -> bool {
-    let (Some(x), Some(y)) = (&a.sweep, &b.sweep) else {
-        return false;
+/// `first_s`: time of the first sample that there is.
+fn rough_of_call(
+    c: &DetectedCall,
+    (before, after): (Option<&DetectedCall>, Option<&DetectedCall>),
+    first_s: f64,
+    band: (f64, f64),
+    rate: f64,
+) -> Rough {
+    // Half way to the sounds beside it.
+    let half = |a: f64, b: f64| (a + b) / 2.0 - first_s;
+    let gaps = c.gaps.iter();
+    Rough {
+        start_s: c.start_s - first_s,
+        end_s: c.end_s - first_s,
+        lo_hz: f64::from(c.event.min_freq_hz),
+        hi_hz: f64::from(c.event.max_freq_hz),
+        free: (
+            before.map_or(0.0, |b| half(b.end_s, c.start_s)),
+            after.map_or(f64::MAX, |a| half(c.end_s, a.start_s) + COLUMN_BLUR_S),
+        ),
+        band: (band.0, band.1.min(rate / 2.0 - 500.0)),
+        gaps: gaps
+            .map(|g| (g.0 - first_s - GAP_EDGE_S, g.1 - first_s + GAP_EDGE_S))
+            .collect(),
+    }
+}
+
+/// A sound whose path could not be followed has what the detector knows.
+fn unmeasured(c: &DetectedCall) -> CallFigures {
+    CallFigures {
+        kind: Some(c.kind),
+        start_s: c.start_s,
+        end_s: c.end_s,
+        shape: Shape::Unclear,
+        peak_hz: c.event.peak_freq_hz,
+        lo_hz: c.event.min_freq_hz,
+        hi_hz: c.event.max_freq_hz,
+        loudest_at_s: ((c.end_s - c.start_s) / 2.0) as f32,
+        level_db: None,
+        over_noise_db: c.event.peak_db_above_floor,
+        ends_in_noise: true,
+        sweep: None,
+    }
+}
+
+/// The sounds in `band`, under the detector's, without the lower ends of those
+/// that it has found.
+async fn lower(
+    band: PulseBand,
+    found: &[DetectedCall],
+    sound: &PieceSound<'_>,
+    pace: &impl Pace,
+) -> Option<Vec<CallFigures>> {
+    let cut = Pulses::cut(&band, sound.rate, sound.total);
+    let Span { start, end, .. } = sound.span;
+    let span = Span {
+        from: start.saturating_sub(cut.lead).max(sound.span.from),
+        to: (end + cut.trail).min(sound.span.to),
+        ..sound.span
     };
-    let is_same = |hz: f32| (x.end_hz / hz - 1.0).abs() < ECHO_GAP_SHARE;
-    let traced = f32::from(y.harmonic.unwrap_or(1));
-    let mut louder = y.harmonics.iter().filter(|h| h.db > 0.0);
-    b.start_s - a.end_s < ECHO_GAP_S
-        && (is_same(y.start_hz)
-            || louder.any(|h| is_same(y.start_hz * f32::from(h.number) / traced)))
-}
-
-/// A pulse, or several that are one call.
-struct Found {
-    pulse: Pulse,
-    /// The gaps between them, seconds.
-    gaps: Vec<(f64, f64)>,
-}
-
-impl Found {
-    fn new(pulse: Pulse) -> Self {
-        Self {
-            pulse,
-            gaps: Vec::new(),
+    let views = part_of(sound, span);
+    let part = PieceSound {
+        span,
+        views: &views,
+        ..*sound
+    };
+    let pulses = Pulses::piece(&band, &part, pace).await?;
+    let rate = f64::from(sound.rate);
+    let first_s = span.from as f64 / rate;
+    let is_found = |p: &Pulse| {
+        p.hi_hz > band.hi_hz - NEAR_BAND_HZ
+            && found
+                .iter()
+                .any(|c| c.start_s < p.end_s && c.end_s > p.start_s)
+    };
+    let mut out = Vec::new();
+    for (i, p) in pulses.iter().enumerate() {
+        pace.rest().await?;
+        if is_found(p) {
+            continue;
         }
+        let beside = (i.checked_sub(1).map(|i| &pulses[i]), pulses.get(i + 1));
+        let rough = rough_of_pulse(p, beside, first_s, &band, rate);
+        let measured = measure(&views[0], sound.rate, first_s, &rough);
+        out.extend(measured.filter(|c| c.over_noise_db >= LEAST_LOW_DB));
     }
-
-    /// With `b`, which goes on after the gap.
-    fn with(&self, b: &Pulse, gap: (f64, f64)) -> Self {
-        let a = &self.pulse;
-        let louder = if b.peak_db > a.peak_db { b } else { a };
-        let mut gaps = self.gaps.clone();
-        gaps.push((gap.0.min(gap.1) - GAP_EDGE_S, gap.0.max(gap.1) + GAP_EDGE_S));
-        Self {
-            pulse: Pulse {
-                start_s: a.start_s.min(b.start_s),
-                end_s: a.end_s.max(b.end_s),
-                lo_hz: a.lo_hz.min(b.lo_hz),
-                hi_hz: a.hi_hz.max(b.hi_hz),
-                unfinished: b.unfinished,
-                ..*louder
-            },
-            gaps,
-        }
-    }
+    Some(out)
 }
 
-/// The column of [`pulse_find`](super::pulse_find) that a pulse starts or
-/// ends in has sound from this far on each side.
-const FINDER_BLUR_S: f64 = 0.001;
-
-fn rough(
+fn rough_of_pulse(
     p: &Pulse,
-    before: Option<&Pulse>,
-    after: Option<&Pulse>,
+    (before, after): (Option<&Pulse>, Option<&Pulse>),
     first_s: f64,
     band: &PulseBand,
     rate: f64,
 ) -> Rough {
-    // Half way to the sounds beside it.
     let half = |a: f64, b: f64| (a + b) / 2.0 - first_s;
     Rough {
         start_s: p.start_s - first_s,
@@ -209,7 +362,7 @@ fn rough(
         hi_hz: f64::from(p.hi_hz),
         free: (
             before.map_or(0.0, |b| half(b.end_s, p.start_s)),
-            after.map_or(f64::MAX, |a| half(p.end_s, a.start_s) + FINDER_BLUR_S / 2.0),
+            after.map_or(f64::MAX, |a| half(p.end_s, a.start_s) + COLUMN_BLUR_S),
         ),
         band: (
             f64::from(band.lo_hz),
@@ -271,12 +424,12 @@ impl Measure for MarkedSound {
     }
 }
 
-/// All calls of `samples`, faint ones too, for tests and tools outside the app.
-pub fn calls_in(samples: Vec<f32>, rate: u32, band: PulseBand) -> Vec<CallFigures> {
+/// All sounds of `samples`, for tests and tools outside the app.
+pub fn calls_in(samples: Vec<f32>, rate: u32, settings: &CallSettings) -> Vec<CallFigures> {
     let total = samples.len() as u64;
     let views = [samples];
     let mut pieces = Vec::new();
-    for span in CallsOfPart::cut(&band, rate, total).plan(0, total, total) {
+    for span in CallsOfPart::cut(settings, rate, total).plan(0, total, total) {
         let read = [views[0][span.from as usize..span.to as usize].to_vec()];
         let sound = PieceSound {
             rate,
@@ -285,24 +438,21 @@ pub fn calls_in(samples: Vec<f32>, rate: u32, band: PulseBand) -> Vec<CallFigure
             alone: false,
             views: &read,
         };
-        let piece = crate::measure::finish(CallsOfPart::piece(&band, &sound, &NoPause));
-        pieces.push((span, std::sync::Arc::new(piece.unwrap_or_default())));
+        let piece = crate::measure::finish(CallsOfPart::piece(settings, &sound, &NoPause));
+        pieces.push((span, Arc::new(piece.unwrap_or_default())));
     }
-    CallsOfPart::join(
-        &band,
-        &Which {
-            within: None,
-            faint: true,
-        },
-        &Pieces {
-            rate,
-            total,
-            start: 0,
-            end: total,
-            pieces: &pieces,
-        },
-    )
-    .calls
+    let all = Which {
+        within: None,
+        others: true,
+    };
+    let pieces = Pieces {
+        rate,
+        total,
+        start: 0,
+        end: total,
+        pieces: &pieces,
+    };
+    CallsOfPart::join(settings, &all, &pieces).calls
 }
 
 #[cfg(test)]

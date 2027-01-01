@@ -1,402 +1,402 @@
 # Call detector results per recording: detections, bat calls, hash.
 # Made by oversample-core/tests/call_detect_corpus.rs; see there before editing.
-detector	calls-4
-bat-demo-sounds/XC1002565 - Banana Serotine - Afronycteris nanus.wav	50	34	529896846ca92a44
-bat-demo-sounds/XC1002568 - Egyptian Slit-faced Bat - Nycteris thebaica.wav	204	190	12bf64b347b3862c
-bat-demo-sounds/XC1002569 - Egyptian Slit-faced Bat - Nycteris thebaica.wav	227	214	7a1ecf1d07618ce3
-bat-demo-sounds/XC1002570 - Darling's Horseshoe Bat - Rhinolophus darlingi.wav	157	137	797e02f78c0c6176
+detector	calls-5
+bat-demo-sounds/XC1002565 - Banana Serotine - Afronycteris nanus.wav	50	31	9b0a5f02c99d22d7
+bat-demo-sounds/XC1002568 - Egyptian Slit-faced Bat - Nycteris thebaica.wav	201	187	a0d30e57178b07c8
+bat-demo-sounds/XC1002569 - Egyptian Slit-faced Bat - Nycteris thebaica.wav	240	224	fca6e1b52f9fbefe
+bat-demo-sounds/XC1002570 - Darling's Horseshoe Bat - Rhinolophus darlingi.wav	116	99	55fcb86b6cd5dec4
 bat-demo-sounds/XC1002572 - Sundevall's Leaf-nosed Bat - Hipposideros caffer.wav	40	31	2740ccf1f9d3a191
-bat-demo-sounds/XC1002573 - Sundevall's Leaf-nosed Bat - Hipposideros caffer.wav	11	7	f4f30a02c1409af1
-bat-demo-sounds/XC1002576 - Bocage's Myotis - Myotis bocagii.wav	390	326	a029ed9d78fe9ca2
-bat-demo-sounds/XC1002581 - Dusky Pipistrelle - Pipistrellus hesperidus.wav	156	82	de43625a00136bbd
-bat-demo-sounds/XC1002662 - Ognev's Long-eared Bat - Plecotus ognevi.wav	340	339	91a2b963723d96ba
-bat-demo-sounds/XC1003004 - Common Whiskered Myotis - Myotis mystacinus.wav	74	56	0ed856319d97a923
-bat-demo-sounds/XC1003029 - Brandt's Myotis - Myotis brandtii.wav	102	89	373a905e4abfb018
-bat-demo-sounds/XC1003030 - Brandt's Myotis - Myotis brandtii.wav	52	43	9c9d41f83c25eece
-bat-demo-sounds/XC1007514 - Daubenton's Myotis - Myotis daubentonii.wav	55	54	aeceabb2cc4dbecf
-bat-demo-sounds/XC1008337 - Nathusius's Pipistrelle - Pipistrellus nathusii.wav	106	74	a3e29be6905c2ae4
-bat-demo-sounds/XC1014596 - Canyon Bat - Parastrellus hesperus.wav	97	90	553b40b505e1d7f3
-bat-demo-sounds/XC1016176 - Big Crested Mastiff Bat - Promops centralis.wav	13	13	53ac51ac92996abb
-bat-demo-sounds/XC1016531 - Pocketed Free-tailed Bat - Nyctinomops femorosaccus.wav	13	3	f69b5826f5bafd14
-bat-demo-sounds/XC1016600 - Identity unknown - Mystery mystery.wav	81	78	a88e9f7405d19077
-bat-demo-sounds/XC1016895 - Eurasian Serotine - Eptesicus serotinus.wav	206	150	118083ad1874b0c6
-bat-demo-sounds/XC1018942 - Daubenton's Myotis - Myotis daubentonii.wav	112	104	85621da1b1dcd9d8
-bat-demo-sounds/XC1019133 - Mediterranean Horseshoe Bat - Rhinolophus euryale.wav	5	3	63c623e653ddfee1
-bat-demo-sounds/XC1019203 - East Asian Free-tailed Bat - Tadarida insignis.wav	13	0	18ac812ac783b389
-bat-demo-sounds/XC1025210 - Rafinesque's Big-eared Bat - Corynorhinus rafinesquii.wav	44	42	7019c68f1d8b7d2c
-bat-demo-sounds/XC1025213 - Rafinesque's Big-eared Bat - Corynorhinus rafinesquii.wav	34	34	2a6b4f5fc8276a76
-bat-demo-sounds/XC1025241 - Spotted Bat - Euderma maculatum.wav	85	34	01ba12f136efcc0a
-bat-demo-sounds/XC1025242 - Spotted Bat - Euderma maculatum.wav	173	33	ee3bd36e28febc6f
-bat-demo-sounds/XC1025247 - Allen's Big-eared Bat - Idionycteris phyllotis.wav	361	199	05af78f4e0af5cc2
-bat-demo-sounds/XC1025248 - Allen's Big-eared Bat - Idionycteris phyllotis.wav	102	28	558951c9a9aa2410
-bat-demo-sounds/XC1025257 - Silver-haired Bat - Lasionycteris noctivagans.wav	63	55	75f55d0cc2cc66d2
-bat-demo-sounds/XC1025269 - Silver-haired Bat - Lasionycteris noctivagans.wav	299	292	fc1cd3af736cc10b
-bat-demo-sounds/XC1025973 - Spectacled Flying Fox - Pteropus conspicillatus.wav	4	0	75b63614390b275f
+bat-demo-sounds/XC1002573 - Sundevall's Leaf-nosed Bat - Hipposideros caffer.wav	15	11	3374dbfa22786058
+bat-demo-sounds/XC1002576 - Bocage's Myotis - Myotis bocagii.wav	388	316	b8ac2f6dbf040ed2
+bat-demo-sounds/XC1002581 - Dusky Pipistrelle - Pipistrellus hesperidus.wav	177	68	b875b75931bcdfee
+bat-demo-sounds/XC1002662 - Ognev's Long-eared Bat - Plecotus ognevi.wav	330	327	9dac150a7ea7ca36
+bat-demo-sounds/XC1003004 - Common Whiskered Myotis - Myotis mystacinus.wav	75	49	76e051d74886c598
+bat-demo-sounds/XC1003029 - Brandt's Myotis - Myotis brandtii.wav	111	81	4fc2a0b8b9b76cb4
+bat-demo-sounds/XC1003030 - Brandt's Myotis - Myotis brandtii.wav	53	44	df82b17788801e40
+bat-demo-sounds/XC1007514 - Daubenton's Myotis - Myotis daubentonii.wav	66	55	03c9edcf38b608da
+bat-demo-sounds/XC1008337 - Nathusius's Pipistrelle - Pipistrellus nathusii.wav	113	67	f961bc00152b38dc
+bat-demo-sounds/XC1014596 - Canyon Bat - Parastrellus hesperus.wav	103	86	92176e22a567f3d2
+bat-demo-sounds/XC1016176 - Big Crested Mastiff Bat - Promops centralis.wav	10	7	34b445388eac2e4b
+bat-demo-sounds/XC1016531 - Pocketed Free-tailed Bat - Nyctinomops femorosaccus.wav	14	3	00970092529f6a12
+bat-demo-sounds/XC1016600 - Identity unknown - Mystery mystery.wav	85	77	0037842924d9af50
+bat-demo-sounds/XC1016895 - Eurasian Serotine - Eptesicus serotinus.wav	210	140	f49007dff9f7a874
+bat-demo-sounds/XC1018942 - Daubenton's Myotis - Myotis daubentonii.wav	121	88	e59bd2666fbc5984
+bat-demo-sounds/XC1019133 - Mediterranean Horseshoe Bat - Rhinolophus euryale.wav	6	2	559b40e0263cd6d8
+bat-demo-sounds/XC1019203 - East Asian Free-tailed Bat - Tadarida insignis.wav	13	0	21bddaf9512ce7f2
+bat-demo-sounds/XC1025210 - Rafinesque's Big-eared Bat - Corynorhinus rafinesquii.wav	43	39	73914d68a401d98d
+bat-demo-sounds/XC1025213 - Rafinesque's Big-eared Bat - Corynorhinus rafinesquii.wav	35	33	0e26145a5ac5b295
+bat-demo-sounds/XC1025241 - Spotted Bat - Euderma maculatum.wav	88	33	f643a461fabef3d3
+bat-demo-sounds/XC1025242 - Spotted Bat - Euderma maculatum.wav	168	29	7d3e154572f0367b
+bat-demo-sounds/XC1025247 - Allen's Big-eared Bat - Idionycteris phyllotis.wav	344	214	8c5047c08f4d15ab
+bat-demo-sounds/XC1025248 - Allen's Big-eared Bat - Idionycteris phyllotis.wav	99	26	e373adeef55fa0af
+bat-demo-sounds/XC1025257 - Silver-haired Bat - Lasionycteris noctivagans.wav	74	55	6cd15d9c9d832d65
+bat-demo-sounds/XC1025269 - Silver-haired Bat - Lasionycteris noctivagans.wav	302	273	83fffdd0f8e2692e
+bat-demo-sounds/XC1025973 - Spectacled Flying Fox - Pteropus conspicillatus.wav	3	0	3228d0fc61fe8509
 bat-demo-sounds/XC1025974 - Spectacled Flying Fox - Pteropus conspicillatus.wav	0	0	cbf29ce484222325
-bat-demo-sounds/XC1027138 - Big Crested Mastiff Bat - Promops centralis.wav	76	31	ebac7e02994cbd76
-bat-demo-sounds/XC1033511 - Eurasian Serotine - Eptesicus serotinus.wav	111	104	4927943ad5afbf2b
-bat-demo-sounds/XC1033536 - Marianas Flying Fox - Pteropus mariannus.wav	10	0	4e1063433beae687
-bat-demo-sounds/XC1033558 - Marianas Flying Fox - Pteropus mariannus.wav	6	0	7ebbdbcddf742bf6
-bat-demo-sounds/XC1034114 - Pond Myotis - Myotis dasycneme.wav	51	41	dc259db8fe273bef
+bat-demo-sounds/XC1027138 - Big Crested Mastiff Bat - Promops centralis.wav	73	30	00135316de559117
+bat-demo-sounds/XC1033511 - Eurasian Serotine - Eptesicus serotinus.wav	111	101	df854d7542e48afe
+bat-demo-sounds/XC1033536 - Marianas Flying Fox - Pteropus mariannus.wav	10	0	c5e33e385f43f98b
+bat-demo-sounds/XC1033558 - Marianas Flying Fox - Pteropus mariannus.wav	5	0	90a2baabad7376be
+bat-demo-sounds/XC1034114 - Pond Myotis - Myotis dasycneme.wav	50	40	56c3f8ab94c61f12
 bat-demo-sounds/XC1036989 - Alcathoe Whiskered Myotis - Myotis alcathoe.wav	33	25	588a2f3172c2d33b
-bat-demo-sounds/XC1037039 - Soprano Pipistrelle - Pipistrellus pygmaeus.wav	123	101	f6bc58439a763d42
-bat-demo-sounds/XC1037974 - Common Noctule - Nyctalus noctula.wav	42	36	49ddb12a8a8270c8
-bat-demo-sounds/XC1038046 - Common Noctule - Nyctalus noctula.wav	14	11	5c3f9ca0f892f108
-bat-demo-sounds/XC1041837 - Nathusius's Pipistrelle - Pipistrellus nathusii.wav	129	117	4673c3cc06d2c94c
-bat-demo-sounds/XC1049571 - Greater Myotis - Myotis myotis.wav	126	91	2c63512df5225a31
-bat-demo-sounds/XC1056563 - Yellow-faced Horseshoe Bat - Rhinolophus virgo.wav	17	8	3ad19e0437196f71
-bat-demo-sounds/XC1058152 - Schreibers's Long-fingered Bat - Miniopterus schreibersii.wav	24	24	eade441c4b688e4e
-bat-demo-sounds/XC1058153 - Schreibers's Long-fingered Bat - Miniopterus schreibersii.wav	28	22	cbec21e0845cd985
-bat-demo-sounds/XC1058382 - Small Asian Sheath-tailed Bat - Emballonura alecto.wav	134	118	10277060cc49349e
-bat-demo-sounds/XC1058426 - David's Myotis - Myotis davidii.wav	29	23	899ea54b9a25f410
-bat-demo-sounds/XC1058427 - David's Myotis - Myotis davidii.wav	9	9	fa2588be99169404
-bat-demo-sounds/XC1058561 - Long-fingered Myotis - Myotis capaccinii.wav	47	33	20ce4df19e674920
+bat-demo-sounds/XC1037039 - Soprano Pipistrelle - Pipistrellus pygmaeus.wav	135	89	49e016723ca22658
+bat-demo-sounds/XC1037974 - Common Noctule - Nyctalus noctula.wav	43	27	41f4e7433a5c3777
+bat-demo-sounds/XC1038046 - Common Noctule - Nyctalus noctula.wav	20	14	280b200e21a811e1
+bat-demo-sounds/XC1041837 - Nathusius's Pipistrelle - Pipistrellus nathusii.wav	128	105	46847406c261c36c
+bat-demo-sounds/XC1049571 - Greater Myotis - Myotis myotis.wav	150	90	0a38982bafeb2906
+bat-demo-sounds/XC1056563 - Yellow-faced Horseshoe Bat - Rhinolophus virgo.wav	16	6	ef20fa4aa69ecd03
+bat-demo-sounds/XC1058152 - Schreibers's Long-fingered Bat - Miniopterus schreibersii.wav	24	24	9be524a76a8b2705
+bat-demo-sounds/XC1058153 - Schreibers's Long-fingered Bat - Miniopterus schreibersii.wav	28	22	079388d79acc8a03
+bat-demo-sounds/XC1058382 - Small Asian Sheath-tailed Bat - Emballonura alecto.wav	134	114	2cb509a8469512c3
+bat-demo-sounds/XC1058426 - David's Myotis - Myotis davidii.wav	30	22	f470f91322f81fbd
+bat-demo-sounds/XC1058427 - David's Myotis - Myotis davidii.wav	10	10	dab48f8f2122125f
+bat-demo-sounds/XC1058561 - Long-fingered Myotis - Myotis capaccinii.wav	47	33	fb6eea0607d017f3
 bat-demo-sounds/XC1058562 - Long-fingered Myotis - Myotis capaccinii.wav	12	9	f4b04db08d62b9ad
-bat-demo-sounds/XC1058570 - Brown Long-eared Bat - Plecotus auritus.wav	48	44	9c2cbb5e1ec30f50
-bat-demo-sounds/XC1058571 - Black-bearded Tomb Bat - Taphozous melanopogon.wav	169	105	6ec3fec5b4dc1d37
-bat-demo-sounds/XC1058572 - Brown Long-eared Bat - Plecotus auritus.wav	14	13	20e52488f78e2cb5
-bat-demo-sounds/XC1058573 - Lesser Asian Yellow Bat - Scotophilus kuhlii.wav	52	29	ca4dc0613c8acd52
-bat-demo-sounds/XC1059617 - Bare-rumped Sheath-tailed Bat - Saccolaimus saccolaimus.wav	988	875	ee9c2931f5a9795b
-bat-demo-sounds/XC1060577 - Geoffroy's Myotis - Myotis emarginatus.wav	54	31	2b85299164ff900e
-bat-demo-sounds/XC1060636 - Mediterranean Long-eared Bat - Plecotus kolombatovici.wav	108	29	53d36da987c528d6
-bat-demo-sounds/XC1060637 - Mediterranean Long-eared Bat - Plecotus kolombatovici.wav	34	21	011782dbde32e3b2
-bat-demo-sounds/XC1060638 - Greater Horseshoe Bat - Rhinolophus ferrumequinum.wav	26	22	2f236a19c2e66df0
-bat-demo-sounds/XC1060673 - Kuhl's Pipistrelle - Pipistrellus kuhlii.wav	1	0	eaeb457ca39892c8
-bat-demo-sounds/XC1060674 - Kuhl's Pipistrelle - Pipistrellus kuhlii.wav	2	2	9a334066e1d7b0e0
-bat-demo-sounds/XC1060750 - Soprano Pipistrelle - Pipistrellus pygmaeus.wav	67	37	e533136a111790a3
-bat-demo-sounds/XC1061371 - Greater Horseshoe Bat - Rhinolophus ferrumequinum.wav	9	8	a6287e5919b12af1
+bat-demo-sounds/XC1058570 - Brown Long-eared Bat - Plecotus auritus.wav	50	42	d6bfdadbfa426c83
+bat-demo-sounds/XC1058571 - Black-bearded Tomb Bat - Taphozous melanopogon.wav	181	101	05de1544d87539ce
+bat-demo-sounds/XC1058572 - Brown Long-eared Bat - Plecotus auritus.wav	15	14	12a41b08fe06e48f
+bat-demo-sounds/XC1058573 - Lesser Asian Yellow Bat - Scotophilus kuhlii.wav	62	29	8aac31bc559aec54
+bat-demo-sounds/XC1059617 - Bare-rumped Sheath-tailed Bat - Saccolaimus saccolaimus.wav	967	761	3f13868500404282
+bat-demo-sounds/XC1060577 - Geoffroy's Myotis - Myotis emarginatus.wav	46	26	a118a8e688bb5559
+bat-demo-sounds/XC1060636 - Mediterranean Long-eared Bat - Plecotus kolombatovici.wav	100	22	0d021b5ea85d8f9f
+bat-demo-sounds/XC1060637 - Mediterranean Long-eared Bat - Plecotus kolombatovici.wav	34	21	9f946609e5af0fae
+bat-demo-sounds/XC1060638 - Greater Horseshoe Bat - Rhinolophus ferrumequinum.wav	22	17	1eef10763b5a5304
+bat-demo-sounds/XC1060673 - Kuhl's Pipistrelle - Pipistrellus kuhlii.wav	2	2	3abf6f0fac268657
+bat-demo-sounds/XC1060674 - Kuhl's Pipistrelle - Pipistrellus kuhlii.wav	2	2	03fc4e5f60edca48
+bat-demo-sounds/XC1060750 - Soprano Pipistrelle - Pipistrellus pygmaeus.wav	74	39	37e342bf5467e924
+bat-demo-sounds/XC1061371 - Greater Horseshoe Bat - Rhinolophus ferrumequinum.wav	9	8	71b756007f19077a
 bat-demo-sounds/XC1061815 - Lesser Horseshoe Bat - Rhinolophus hipposideros.wav	2	0	e857dd76aeae4bc6
-bat-demo-sounds/XC1061935 - European Free-tailed Bat - Tadarida teniotis.wav	2	0	639d235f38d92f22
-bat-demo-sounds/XC1061936 - European Free-tailed Bat - Tadarida teniotis.wav	3	0	e0472011938419f8
-bat-demo-sounds/XC1061984 - Blasius's Horseshoe Bat - Rhinolophus blasii.wav	2	2	ce9907ea1e2c16e3
-bat-demo-sounds/XC1061986 - Blasius's Horseshoe Bat - Rhinolophus blasii.wav	8	8	1e957942cb0f310f
-bat-demo-sounds/XC1061989 - Savi's Pipistrelle - Hypsugo savii.wav	2	2	fa0b087068a6d090
-bat-demo-sounds/XC1061990 - Savi's Pipistrelle - Hypsugo savii.wav	4	4	43c5a3e37922b3be
-bat-demo-sounds/XC1062064 - Common Pipistrelle - Pipistrellus pipistrellus.wav	3	3	e9f6a01a5f9f87f9
-bat-demo-sounds/XC1062065 - Common Pipistrelle - Pipistrellus pipistrellus.wav	2	2	5b3dd8c3dac1056e
-bat-demo-sounds/XC1062124 - Lesser Horseshoe Bat - Rhinolophus hipposideros.wav	45	26	3455f21f2e140454
-bat-demo-sounds/XC1062211 - Hanak's Pipistrelle - Pipistrellus hanaki.wav	32	24	7921a0429b3991e7
-bat-demo-sounds/XC1062212 - Hanak's Pipistrelle - Pipistrellus hanaki.wav	23	12	d3430ca489b56453
-bat-demo-sounds/XC1062984 - Trumbull's Bonneted Bat - Eumops trumbulli.wav	97	60	8cada430e9946a3e
-bat-demo-sounds/XC1063009 - Greenhall's Dog-faced Bat - Cynomops greenhalli.wav	118	90	9185d640ac5b8983
-bat-demo-sounds/XC1063018 - Southern Dog-faced Bat - Cynomops planirostris.wav	49	38	22cb91e91ef52af1
-bat-demo-sounds/XC1063024 - Greenhall's Dog-faced Bat - Cynomops greenhalli.wav	94	88	3b0695316a475df5
-bat-demo-sounds/XC1063198 - Lesser Asian Yellow Bat - Scotophilus kuhlii.wav	51	35	b67ce0166f3d70cb
-bat-demo-sounds/XC1063243 - Black Bonneted Bat - Eumops auripendulus.wav	185	178	c0d6b881b62d77fb
-bat-demo-sounds/XC1063374 - Javan Pipistrelle - Pipistrellus javanicus.wav	156	109	a0204406ac72b9d5
-bat-demo-sounds/XC1064985 - Jamaican Fruit-eating Bat - Artibeus jamaicensis.wav	50	46	5cac27d0fdeb4573
-bat-demo-sounds/XC1064993 - Pallas's Long-tongued Bat - Glossophaga soricina.wav	71	49	eb14a5cd05c3d9f1
-bat-demo-sounds/XC1064994 - Common Big-eared Bat - Micronycteris microtis.wav	26	21	b97166a9507b4cc0
-bat-demo-sounds/XC1064995 - Mesoamerican Common Mustached Bat - Pteronotus mesoamericanus.wav	56	52	0f5be24ba6c6f3d5
-bat-demo-sounds/XC1064996 - Jamaican Round-eared Bat - Tonatia saurophila.wav	66	62	2cfbf68f6c8836e3
-bat-demo-sounds/XC1064997 - Pacific Tent-making Bat - Uroderma convexum.wav	27	20	fecfb64c93e6a541
-bat-demo-sounds/XC1064998 - Northern Little Yellow-eared Bat - Vampyressa thyone.wav	29	27	2c3ee86d31849ac7
-bat-demo-sounds/XC1064999 - Great Fruit-eating Bat - Artibeus lituratus.wav	87	74	40092f9d1c1cf399
-bat-demo-sounds/XC1065003 - Brazilian Serotine - Eptesicus brasiliensis.wav	77	66	f7646558de8dded2
-bat-demo-sounds/XC1065004 - White-throated Round-eared Bat - Lophostoma silvicola.wav	66	45	73e088293a9e4eab
-bat-demo-sounds/XC1065005 - Tiny Big-eared Bat - Micronycteris minuta.wav	16	9	ef33a6184c25a04f
-bat-demo-sounds/XC1065006 - Riparian Myotis - Myotis riparius.wav	247	159	d7f086054e6ed365
-bat-demo-sounds/XC1065007 - Pale Spear-nosed Bat - Phyllostomus discolor.wav	49	44	eadcfe3244cc8ef5
-bat-demo-sounds/XC1065008 - Heller's Broad-nosed Bat - Platyrrhinus helleri.wav	37	27	5ed54e406a3ba428
-bat-demo-sounds/XC1065009 - Mesoamerican Common Mustached Bat - Pteronotus mesoamericanus.wav	72	48	d41d87c2b65a1c62
-bat-demo-sounds/XC1065010 - Pacific Tent-making Bat - Uroderma convexum.wav	41	27	3e7fb59518d3edc3
-bat-demo-sounds/XC1065648 - Leisler's Noctule - Nyctalus leisleri.wav	3	2	e5e91ebff9556f0d
-bat-demo-sounds/XC1070349 - Hammer-headed Fruit Bat - Hypsignathus monstrosus.wav	15	0	1555d9abffdf3ce7
-bat-demo-sounds/XC1070352 - Hammer-headed Fruit Bat - Hypsignathus monstrosus.wav	9	0	6eaea5b89118b767
+bat-demo-sounds/XC1061935 - European Free-tailed Bat - Tadarida teniotis.wav	3	0	07ede8baf05e7a3b
+bat-demo-sounds/XC1061936 - European Free-tailed Bat - Tadarida teniotis.wav	3	0	b41b33490174e252
+bat-demo-sounds/XC1061984 - Blasius's Horseshoe Bat - Rhinolophus blasii.wav	4	3	6e1cb7eb4aeef820
+bat-demo-sounds/XC1061986 - Blasius's Horseshoe Bat - Rhinolophus blasii.wav	10	9	4e5f87b2e3acb2d0
+bat-demo-sounds/XC1061989 - Savi's Pipistrelle - Hypsugo savii.wav	3	2	540bdbd188f09174
+bat-demo-sounds/XC1061990 - Savi's Pipistrelle - Hypsugo savii.wav	3	2	e1c435dc10c0d1f5
+bat-demo-sounds/XC1062064 - Common Pipistrelle - Pipistrellus pipistrellus.wav	3	3	e343e2cdc5061a6d
+bat-demo-sounds/XC1062065 - Common Pipistrelle - Pipistrellus pipistrellus.wav	4	3	1514629e4afe13d9
+bat-demo-sounds/XC1062124 - Lesser Horseshoe Bat - Rhinolophus hipposideros.wav	45	26	ad99f899db1852e5
+bat-demo-sounds/XC1062211 - Hanak's Pipistrelle - Pipistrellus hanaki.wav	32	19	131e80be31d0ffc2
+bat-demo-sounds/XC1062212 - Hanak's Pipistrelle - Pipistrellus hanaki.wav	27	11	bd66f3f27a8e0342
+bat-demo-sounds/XC1062984 - Trumbull's Bonneted Bat - Eumops trumbulli.wav	86	48	0e25073c4509d16c
+bat-demo-sounds/XC1063009 - Greenhall's Dog-faced Bat - Cynomops greenhalli.wav	109	68	501c955628ff4fc2
+bat-demo-sounds/XC1063018 - Southern Dog-faced Bat - Cynomops planirostris.wav	46	33	a1e2de9da584c8c1
+bat-demo-sounds/XC1063024 - Greenhall's Dog-faced Bat - Cynomops greenhalli.wav	93	68	2d541ffeee020e00
+bat-demo-sounds/XC1063198 - Lesser Asian Yellow Bat - Scotophilus kuhlii.wav	50	31	9d0db1254479fa85
+bat-demo-sounds/XC1063243 - Black Bonneted Bat - Eumops auripendulus.wav	168	152	4b1cbe6cd0dc6e8b
+bat-demo-sounds/XC1063374 - Javan Pipistrelle - Pipistrellus javanicus.wav	148	93	d72464f342ca07b5
+bat-demo-sounds/XC1064985 - Jamaican Fruit-eating Bat - Artibeus jamaicensis.wav	50	39	624a34a77febf0e6
+bat-demo-sounds/XC1064993 - Pallas's Long-tongued Bat - Glossophaga soricina.wav	71	53	a066f76044ea4a84
+bat-demo-sounds/XC1064994 - Common Big-eared Bat - Micronycteris microtis.wav	27	23	b898bfaef5b0d956
+bat-demo-sounds/XC1064995 - Mesoamerican Common Mustached Bat - Pteronotus mesoamericanus.wav	64	56	a49c80d8457c6588
+bat-demo-sounds/XC1064996 - Jamaican Round-eared Bat - Tonatia saurophila.wav	66	58	e38c3b572e5b580e
+bat-demo-sounds/XC1064997 - Pacific Tent-making Bat - Uroderma convexum.wav	26	19	e66a5abf963d2480
+bat-demo-sounds/XC1064998 - Northern Little Yellow-eared Bat - Vampyressa thyone.wav	30	26	0a02fb66e948b408
+bat-demo-sounds/XC1064999 - Great Fruit-eating Bat - Artibeus lituratus.wav	86	65	72202fd65082a957
+bat-demo-sounds/XC1065003 - Brazilian Serotine - Eptesicus brasiliensis.wav	80	64	f1dec4097d2c6bd8
+bat-demo-sounds/XC1065004 - White-throated Round-eared Bat - Lophostoma silvicola.wav	64	42	1c4dd61737a3ae2b
+bat-demo-sounds/XC1065005 - Tiny Big-eared Bat - Micronycteris minuta.wav	18	11	b25bf620d1f5936d
+bat-demo-sounds/XC1065006 - Riparian Myotis - Myotis riparius.wav	250	156	5a3c6db652442495
+bat-demo-sounds/XC1065007 - Pale Spear-nosed Bat - Phyllostomus discolor.wav	50	42	6dfa72cf85209d70
+bat-demo-sounds/XC1065008 - Heller's Broad-nosed Bat - Platyrrhinus helleri.wav	33	26	7c0721ddf5b5813f
+bat-demo-sounds/XC1065009 - Mesoamerican Common Mustached Bat - Pteronotus mesoamericanus.wav	106	75	54a955721bee51e2
+bat-demo-sounds/XC1065010 - Pacific Tent-making Bat - Uroderma convexum.wav	39	27	45daa196fe3f1e4f
+bat-demo-sounds/XC1065648 - Leisler's Noctule - Nyctalus leisleri.wav	4	2	f603b036f3cdab72
+bat-demo-sounds/XC1070349 - Hammer-headed Fruit Bat - Hypsignathus monstrosus.wav	11	0	921dc05dcfca06a1
+bat-demo-sounds/XC1070352 - Hammer-headed Fruit Bat - Hypsignathus monstrosus.wav	8	0	727a8bf55bd62a50
 bat-demo-sounds/XC1072782 - Gambian Epauletted Fruit Bat - Epomophorus gambianus.wav	0	0	cbf29ce484222325
-bat-demo-sounds/XC1080503 - New Zealand Long-tailed Bat - Chalinolobus tuberculatus.wav	51	50	e6cbdcf7bac21e22
-bat-demo-sounds/XC1080504 - New Zealand Long-tailed Bat - Chalinolobus tuberculatus.wav	110	108	5f983e17e0acf9bd
-bat-demo-sounds/XC1082359 - Long-tailed Serotine - Eptesicus hottentotus.wav	418	116	5af47daeb68d17ba
-bat-demo-sounds/XC1084193 - Western Barbastelle - Barbastella barbastellus.wav	14	14	87b97e137c7b0c0a
-bat-demo-sounds/XC1084195 - Natterer's Myotis - Myotis nattereri.wav	9	6	2c9b6038aa76cab1
-bat-demo-sounds/XC1084196 - Natterer's Myotis - Myotis nattereri.wav	28	24	c352127abb970f7c
-bat-demo-sounds/XC1084197 - Western Barbastelle - Barbastella barbastellus.wav	20	15	77c778ee8f9d12fb
-bat-demo-sounds/XC1084199 - Eurasian Particolored Bat - Vespertilio murinus.wav	15	0	2ebfb91b0ee57414
-bat-demo-sounds/XC1087566 - Cyclops Leaf-nosed Bat - Doryrhina cyclops.wav	84	66	c55f0ec7e226ecef
-bat-demo-sounds/XC1087567 - Cyclops Leaf-nosed Bat - Doryrhina cyclops.wav	140	108	a0e3277ce937db7f
-bat-demo-sounds/XC1087579 - Halcyon Horseshoe Bat - Rhinolophus alcyone.wav	154	126	bec5e3e34f854eae
-bat-demo-sounds/XC1087580 - Halcyon Horseshoe Bat - Rhinolophus alcyone.wav	51	35	7fcc0bbb20b2839c
+bat-demo-sounds/XC1080503 - New Zealand Long-tailed Bat - Chalinolobus tuberculatus.wav	51	44	fc3523f2b83fd3d3
+bat-demo-sounds/XC1080504 - New Zealand Long-tailed Bat - Chalinolobus tuberculatus.wav	115	91	744adcc59175b798
+bat-demo-sounds/XC1082359 - Long-tailed Serotine - Eptesicus hottentotus.wav	446	130	ab63ab21d6e1f576
+bat-demo-sounds/XC1084193 - Western Barbastelle - Barbastella barbastellus.wav	13	11	05e532268599314b
+bat-demo-sounds/XC1084195 - Natterer's Myotis - Myotis nattereri.wav	10	7	cb5de5b70d39fdf3
+bat-demo-sounds/XC1084196 - Natterer's Myotis - Myotis nattereri.wav	31	26	95b1a9601b75a3d7
+bat-demo-sounds/XC1084197 - Western Barbastelle - Barbastella barbastellus.wav	20	14	1bf8caad2dcb6527
+bat-demo-sounds/XC1084199 - Eurasian Particolored Bat - Vespertilio murinus.wav	13	0	5be2a8228c9577c2
+bat-demo-sounds/XC1087566 - Cyclops Leaf-nosed Bat - Doryrhina cyclops.wav	103	63	fea906b466fc1fe3
+bat-demo-sounds/XC1087567 - Cyclops Leaf-nosed Bat - Doryrhina cyclops.wav	149	108	4b619db718f9a1fc
+bat-demo-sounds/XC1087579 - Halcyon Horseshoe Bat - Rhinolophus alcyone.wav	148	115	e4a3c05d22ea4d9b
+bat-demo-sounds/XC1087580 - Halcyon Horseshoe Bat - Rhinolophus alcyone.wav	40	27	2ba66f112db4c53e
 bat-demo-sounds/XC1087673 - Large Slit-faced Bat - Nycteris grandis.wav	5	5	825be35b548a2644
-bat-demo-sounds/XC1087675 - Large Slit-faced Bat - Nycteris grandis.wav	3	2	c5c86562ef7ede0c
-bat-demo-sounds/XC1087684 - Nut-colored Yellow Bat - Scotophilus nux.wav	290	194	aead32d201667d0b
-bat-demo-sounds/XC803691 - Eastern Red Bat - Lasiurus borealis.wav	75	75	518ba25811f07a78
-bat-demo-sounds/XC803693 - Northern Hoary Bat - Aeorestes cinereus.wav	118	118	f0a87df498a68e90
+bat-demo-sounds/XC1087675 - Large Slit-faced Bat - Nycteris grandis.wav	4	3	3152d53ac784f9ae
+bat-demo-sounds/XC1087684 - Nut-colored Yellow Bat - Scotophilus nux.wav	291	179	fddb900f9e950e24
+bat-demo-sounds/XC803691 - Eastern Red Bat - Lasiurus borealis.wav	92	60	67d5b68f3213eab4
+bat-demo-sounds/XC803693 - Northern Hoary Bat - Aeorestes cinereus.wav	123	81	61e01e9c85895bcb
 bat-demo-sounds/XC805275 - Wrinkle-faced Bat - Centurio senex.wav	23	22	fd9aaa47a21f0a7a
-bat-demo-sounds/XC805278 - Brazilian Serotine - Eptesicus brasiliensis.wav	323	294	82e98c8b47ecedd7
-bat-demo-sounds/XC805281 - Argentine Serotine - Eptesicus furinalis.wav	221	156	59a745f7bea4695f
-bat-demo-sounds/XC805282 - Pallas's Long-tongued Bat - Glossophaga soricina.wav	38	27	f2fd2b8f6fd7663b
-bat-demo-sounds/XC805283 - Southern Yellow Bat - Dasypterus ega.wav	75	65	53cc69781cb69754
-bat-demo-sounds/XC805284 - Pygmy Round-eared Bat - Lophostoma brasiliense.wav	32	26	bbe1881dac2d8c51
-bat-demo-sounds/XC805293 - Tiny Big-eared Bat - Micronycteris minuta.wav	67	63	9eb8940b1cda5646
-bat-demo-sounds/XC805297 - Striped Hairy-nosed Bat - Gardnerycteris crenulatum.wav	34	26	f3f3df62c61686be
-bat-demo-sounds/XC805641 - Geoffroy's Myotis - Myotis emarginatus.wav	30	26	b05aced21de8e2da
-bat-demo-sounds/XC805642 - Escalera's Myotis - Myotis escalerai.wav	72	50	a907bf2cee323d75
-bat-demo-sounds/XC805650 - Cryptic Myotis - Myotis crypticus.wav	14	9	0f60763dd92042f0
-bat-demo-sounds/XC805652 - Alpine Long-eared Bat - Plecotus macrobullaris.wav	11	8	fa0b6c2b5425927b
-bat-demo-sounds/XC805748 - Maghreb Myotis - Myotis punicus.wav	289	253	67281eab685ceec0
-bat-demo-sounds/XC805892 - Naked-rumped Tomb Bat - Taphozous nudiventris.wav	33	31	0fa1c7766f6161de
-bat-demo-sounds/XC805944 - Arabian Barbastelle - Barbastella leucomelas.wav	26	23	9a295ba53501f99f
-bat-demo-sounds/XC806101 - Spectral Bat - Vampyrum spectrum.wav	63	32	e3b2b71d33ce4380
-bat-demo-sounds/XC806287 - Arabian Mouse-tailed Bat - Rhinopoma cystops.wav	40	34	a3092c1d8ad6e3f9
-bat-demo-sounds/XC809053 - Soundscape - Sonus naturalis.wav	91	89	cce50f27541069de
-bat-demo-sounds/XC809855 - Queensland Tube-nosed Fruit Bat - Nyctimene robinsoni.wav	36	0	bacb9c4105d1efbe
-bat-demo-sounds/XC809882 - White-striped Free-tailed Bat - Austronomus australis.wav	97	54	f9a5d664942bb00b
-bat-demo-sounds/XC811514 - Little Red Flying Fox - Pteropus scapulatus.wav	47	0	b99da9ca93c707ea
-bat-demo-sounds/XC812362 - Hairy Big-eared Bat - Micronycteris hirsuta.wav	35	30	f985afe774a04333
-bat-demo-sounds/XC814304 - Leisler's Noctule - Nyctalus leisleri.wav	23	21	343c0e375ae166a6
-bat-demo-sounds/XC815137 - Japanese Pipistrelle - Pipistrellus abramus.wav	106	106	d1285f5d0c568d48
-bat-demo-sounds/XC815138 - Fringed Long-footed Myotis - Myotis fimbriatus.wav	7	4	36626dda940b6ccd
-bat-demo-sounds/XC817761 - Northern Serotine - Eptesicus nilssonii.wav	56	50	acdc40edaf01909e
-bat-demo-sounds/XC819281 - Niceforo's Big-eared Bat - Trinycteris nicefori.wav	20	15	1a26e9cfefaa2551
-bat-demo-sounds/XC819295 - Common Big-eared Bat - Micronycteris microtis.wav	158	117	fff74f16d3dd188b
-bat-demo-sounds/XC819299 - Big Naked-backed Bat - Pteronotus gymnonotus.wav	103	34	11e2f52cdd52848d
-bat-demo-sounds/XC819300 - Big Naked-backed Bat - Pteronotus gymnonotus.wav	154	94	6cb78dfac2aa8c4b
-bat-demo-sounds/XC819302 - Hairy-legged Vampire Bat - Diphylla ecaudata.wav	43	34	0660a84776b35679
-bat-demo-sounds/XC819554 - Dark Long-tongued Bat - Lichonycteris obscura.wav	320	139	6fe68403b34d03b3
-bat-demo-sounds/XC819555 - Dark Long-tongued Bat - Lichonycteris obscura.wav	135	93	583b52cec13dd0d8
-bat-demo-sounds/XC819627 - Jamaican Fruit-eating Bat - Artibeus jamaicensis.wav	41	34	da49f59d42f8947f
-bat-demo-sounds/XC819768 - Chestnut Short-tailed Bat - Carollia castanea.wav	34	30	df36ab544da80279
-bat-demo-sounds/XC819769 - Chestnut Short-tailed Bat - Carollia castanea.wav	10	3	3ba1b26132d9de6c
+bat-demo-sounds/XC805278 - Brazilian Serotine - Eptesicus brasiliensis.wav	332	290	783febcfcb3e6da7
+bat-demo-sounds/XC805281 - Argentine Serotine - Eptesicus furinalis.wav	223	154	cda4d18aedfaa2bc
+bat-demo-sounds/XC805282 - Pallas's Long-tongued Bat - Glossophaga soricina.wav	35	26	da8f25232ad8dc97
+bat-demo-sounds/XC805283 - Southern Yellow Bat - Dasypterus ega.wav	81	56	18f5878bbd52aa6d
+bat-demo-sounds/XC805284 - Pygmy Round-eared Bat - Lophostoma brasiliense.wav	35	28	c4b660f098b82941
+bat-demo-sounds/XC805293 - Tiny Big-eared Bat - Micronycteris minuta.wav	67	63	e7a5d80b84cdbd82
+bat-demo-sounds/XC805297 - Striped Hairy-nosed Bat - Gardnerycteris crenulatum.wav	34	26	b32b7a4df474e169
+bat-demo-sounds/XC805641 - Geoffroy's Myotis - Myotis emarginatus.wav	30	25	a9dd32f5e231a5b5
+bat-demo-sounds/XC805642 - Escalera's Myotis - Myotis escalerai.wav	80	55	4e2462a3b387d815
+bat-demo-sounds/XC805650 - Cryptic Myotis - Myotis crypticus.wav	15	11	9d300203dd944a8d
+bat-demo-sounds/XC805652 - Alpine Long-eared Bat - Plecotus macrobullaris.wav	12	8	22936b360b49fc1c
+bat-demo-sounds/XC805748 - Maghreb Myotis - Myotis punicus.wav	286	243	408b3f174a953162
+bat-demo-sounds/XC805892 - Naked-rumped Tomb Bat - Taphozous nudiventris.wav	32	25	5fa4ffa886ba7c80
+bat-demo-sounds/XC805944 - Arabian Barbastelle - Barbastella leucomelas.wav	27	22	ad25e95acf34a7bc
+bat-demo-sounds/XC806101 - Spectral Bat - Vampyrum spectrum.wav	75	36	56bd82bab18997b7
+bat-demo-sounds/XC806287 - Arabian Mouse-tailed Bat - Rhinopoma cystops.wav	42	24	88f0e8260030f79e
+bat-demo-sounds/XC809053 - Soundscape - Sonus naturalis.wav	93	69	93fd19d05bc66bb6
+bat-demo-sounds/XC809855 - Queensland Tube-nosed Fruit Bat - Nyctimene robinsoni.wav	23	0	a21e62a288a3b3a6
+bat-demo-sounds/XC809882 - White-striped Free-tailed Bat - Austronomus australis.wav	111	55	fb480cdf6ec9df0f
+bat-demo-sounds/XC811514 - Little Red Flying Fox - Pteropus scapulatus.wav	49	0	308d83ed152b3664
+bat-demo-sounds/XC812362 - Hairy Big-eared Bat - Micronycteris hirsuta.wav	39	31	18a39e5796de8a01
+bat-demo-sounds/XC814304 - Leisler's Noctule - Nyctalus leisleri.wav	25	19	43e02c99de8686a6
+bat-demo-sounds/XC815137 - Japanese Pipistrelle - Pipistrellus abramus.wav	108	93	36622aef6c748c5e
+bat-demo-sounds/XC815138 - Fringed Long-footed Myotis - Myotis fimbriatus.wav	8	6	4fa3aac42727c11b
+bat-demo-sounds/XC817761 - Northern Serotine - Eptesicus nilssonii.wav	67	50	43622e80c974c1eb
+bat-demo-sounds/XC819281 - Niceforo's Big-eared Bat - Trinycteris nicefori.wav	20	15	ec755827f8043bd5
+bat-demo-sounds/XC819295 - Common Big-eared Bat - Micronycteris microtis.wav	160	118	e8c38eb61000df3a
+bat-demo-sounds/XC819299 - Big Naked-backed Bat - Pteronotus gymnonotus.wav	127	51	d5ed2602d48a1bda
+bat-demo-sounds/XC819300 - Big Naked-backed Bat - Pteronotus gymnonotus.wav	190	114	7c95fa8933fa03a4
+bat-demo-sounds/XC819302 - Hairy-legged Vampire Bat - Diphylla ecaudata.wav	43	32	bf49d9c13cff7f81
+bat-demo-sounds/XC819554 - Dark Long-tongued Bat - Lichonycteris obscura.wav	320	139	4a744a2bdde7e838
+bat-demo-sounds/XC819555 - Dark Long-tongued Bat - Lichonycteris obscura.wav	133	91	48f91537dd926d4f
+bat-demo-sounds/XC819627 - Jamaican Fruit-eating Bat - Artibeus jamaicensis.wav	41	34	62a5d39dfe35d500
+bat-demo-sounds/XC819768 - Chestnut Short-tailed Bat - Carollia castanea.wav	35	31	943b35753b86dfd9
+bat-demo-sounds/XC819769 - Chestnut Short-tailed Bat - Carollia castanea.wav	9	3	5b2f10d78e8425f2
 bat-demo-sounds/XC819773 - White-throated Round-eared Bat - Lophostoma silvicola.wav	16	16	7d000e425ac4123a
-bat-demo-sounds/XC820305 - Hairy Big-eared Bat - Micronycteris hirsuta.wav	14	8	a332c10527b4625f
-bat-demo-sounds/XC820604 - Spix's Disk-winged Bat - Thyroptera tricolor.wav	46	41	615f3ce33350705e
-bat-demo-sounds/XC820791 - Heller's Broad-nosed Bat - Platyrrhinus helleri.wav	28	9	39e7c045ff7bad81
-bat-demo-sounds/XC821193 - Greater Bulldog Bat - Noctilio leporinus.wav	92	65	2bb0df776203dcda
-bat-demo-sounds/XC821194 - Greater Bulldog Bat - Noctilio leporinus.wav	161	106	6e400c9473ded3fa
+bat-demo-sounds/XC820305 - Hairy Big-eared Bat - Micronycteris hirsuta.wav	14	8	7990cd05bc799f2d
+bat-demo-sounds/XC820604 - Spix's Disk-winged Bat - Thyroptera tricolor.wav	46	41	f132e787f95ee0fb
+bat-demo-sounds/XC820791 - Heller's Broad-nosed Bat - Platyrrhinus helleri.wav	24	9	300c3e04504dffd0
+bat-demo-sounds/XC821193 - Greater Bulldog Bat - Noctilio leporinus.wav	103	78	e2b1f82166efea1d
+bat-demo-sounds/XC821194 - Greater Bulldog Bat - Noctilio leporinus.wav	165	99	0c52f8d0c220db50
 bat-demo-sounds/XC821201 - Orange-throated Bat - Lampronycteris brachyotis.wav	13	7	14b8469a57484865
-bat-demo-sounds/XC821207 - Northern Stripe-headed Round-eared Bat - Tonatia bakeri.wav	34	23	6b1d3ca60ea708b6
-bat-demo-sounds/XC821208 - Northern Stripe-headed Round-eared Bat - Tonatia bakeri.wav	34	23	6b1d3ca60ea708b6
-bat-demo-sounds/XC821221 - Underwood's Long-tongued Bat - Hylonycteris underwoodi.wav	42	26	122e429e093b85bb
-bat-demo-sounds/XC821237 - Thomas's Shaggy Bat - Centronycteris centralis.wav	80	76	01b07a9768a1fcd9
+bat-demo-sounds/XC821207 - Northern Stripe-headed Round-eared Bat - Tonatia bakeri.wav	34	24	1a0b6c7b46a28038
+bat-demo-sounds/XC821208 - Northern Stripe-headed Round-eared Bat - Tonatia bakeri.wav	34	24	1a0b6c7b46a28038
+bat-demo-sounds/XC821221 - Underwood's Long-tongued Bat - Hylonycteris underwoodi.wav	49	29	68655691b73cd08a
+bat-demo-sounds/XC821237 - Thomas's Shaggy Bat - Centronycteris centralis.wav	71	59	8596382fd1e2492a
 bat-demo-sounds/XC821238 - Hairy Big-eyed Bat - Chiroderma villosum.wav	16	15	5e7b66a8cb9c31f7
 bat-demo-sounds/XC821244 - Caracciolo's Stripe-faced Bat - Vampyrodes caraccioli.wav	8	8	81adef375fbf9c82
-bat-demo-sounds/XC821667 - Fringe-lipped Bat - Trachops cirrhosus.wav	19	16	8dfe726890ee3e23
-bat-demo-sounds/XC821671 - Wrinkle-faced Bat - Centurio senex.wav	19	16	c6a963bb940f2a26
-bat-demo-sounds/XC821715 - Seba's Short-tailed Bat - Carollia perspicillata.wav	27	24	72fc6ac80c591205
-bat-demo-sounds/XC821717 - Seba's Short-tailed Bat - Carollia perspicillata.wav	31	23	63a0a2f0f8a3c65e
+bat-demo-sounds/XC821667 - Fringe-lipped Bat - Trachops cirrhosus.wav	20	16	f5a0573012816912
+bat-demo-sounds/XC821671 - Wrinkle-faced Bat - Centurio senex.wav	19	16	6adae600d254296d
+bat-demo-sounds/XC821715 - Seba's Short-tailed Bat - Carollia perspicillata.wav	27	24	05bbe058044edcf2
+bat-demo-sounds/XC821717 - Seba's Short-tailed Bat - Carollia perspicillata.wav	31	22	4cdda14f11321159
 bat-demo-sounds/XC821723 - Thomas's Fruit-eating Bat - Dermanura watsoni.wav	5	5	f2983e1addc12d15
 bat-demo-sounds/XC821724 - Common Tent-making Bat - Uroderma bilobatum.wav	10	9	2c157081201f640e
 bat-demo-sounds/XC821725 - Common Tent-making Bat - Uroderma bilobatum.wav	8	6	55f41b3a00ed0cf7
-bat-demo-sounds/XC821924 - Silver-tipped Myotis - Myotis albescens.wav	119	116	8573a910f1a00441
-bat-demo-sounds/XC821925 - Silver-tipped Myotis - Myotis albescens.wav	153	146	fa7e07d1ca0054be
-bat-demo-sounds/XC821954 - Greater Dog-like Bat - Peropteryx kappleri.wav	46	38	c6cdcfbf22850e46
-bat-demo-sounds/XC821955 - Greater Dog-like Bat - Peropteryx kappleri.wav	21	14	1eaeed1b92366cac
-bat-demo-sounds/XC821988 - Southern Red Bat - Lasiurus blossevillii.wav	74	62	dd2b317461005aa5
-bat-demo-sounds/XC821989 - Elegant Myotis - Myotis elegans.wav	168	154	483f24111ef5f168
-bat-demo-sounds/XC821990 - Elegant Myotis - Myotis elegans.wav	109	96	8c4da15483ec29f5
-bat-demo-sounds/XC821991 - Proboscis Bat - Rhynchonycteris naso.wav	155	136	0db2baf063d508d7
-bat-demo-sounds/XC821992 - Proboscis Bat - Rhynchonycteris naso.wav	75	66	b8aefa1829d8cca9
-bat-demo-sounds/XC822005 - Blunt-eared Bat - Tomopeas ravus.wav	94	81	212c3e23fa769ec1
-bat-demo-sounds/XC822350 - Lesser Sac-winged Bat - Saccopteryx leptura.wav	135	111	86fc7bf0719b38c2
-bat-demo-sounds/XC822579 - Lesser Myotis - Myotis blythii.wav	101	100	86b36f9c41d88357
-bat-demo-sounds/XC822580 - Lesser Myotis - Myotis blythii.wav	29	27	12124f619f2faea4
-bat-demo-sounds/XC822581 - Alcathoe Whiskered Myotis - Myotis alcathoe.wav	29	25	b6504da8e42de97d
-bat-demo-sounds/XC822916 - Pallas's Mastiff Bat - Molossus molossus.wav	93	83	693812fd2d6a24bc
-bat-demo-sounds/XC822917 - Pallas's Mastiff Bat - Molossus molossus.wav	193	176	d58ec3b6393a8ff3
-bat-demo-sounds/XC822919 - Common Black Mastiff Bat - Molossus rufus.wav	180	157	6c1d746c2d06ed87
-bat-demo-sounds/XC822920 - Common Black Mastiff Bat - Molossus rufus.wav	66	52	e4e1be5048a3c2f3
-bat-demo-sounds/XC822921 - Black-winged Little Yellow Bat - Rhogeessa tumida.wav	186	155	e601c5788e229c50
-bat-demo-sounds/XC822922 - Black-winged Little Yellow Bat - Rhogeessa tumida.wav	260	206	a5b797e11381943e
-bat-demo-sounds/XC822923 - Greater Sac-winged Bat - Saccopteryx bilineata.wav	181	109	3a8150a9a52c12a4
-bat-demo-sounds/XC822978 - Fringe-lipped Bat - Trachops cirrhosus.wav	68	46	06c92be1855b7ba2
+bat-demo-sounds/XC821924 - Silver-tipped Myotis - Myotis albescens.wav	124	111	6646e781ac7d7f80
+bat-demo-sounds/XC821925 - Silver-tipped Myotis - Myotis albescens.wav	164	135	9c540f76e12df24c
+bat-demo-sounds/XC821954 - Greater Dog-like Bat - Peropteryx kappleri.wav	45	30	43b1e4e1d43ecda1
+bat-demo-sounds/XC821955 - Greater Dog-like Bat - Peropteryx kappleri.wav	25	11	2bb81c09e9b18b8b
+bat-demo-sounds/XC821988 - Southern Red Bat - Lasiurus blossevillii.wav	78	58	e7c561f94223ff34
+bat-demo-sounds/XC821989 - Elegant Myotis - Myotis elegans.wav	157	125	ddd294a6da38a5cd
+bat-demo-sounds/XC821990 - Elegant Myotis - Myotis elegans.wav	115	76	26bde58a5fc5c48a
+bat-demo-sounds/XC821991 - Proboscis Bat - Rhynchonycteris naso.wav	156	114	0c7a15b3a92074d9
+bat-demo-sounds/XC821992 - Proboscis Bat - Rhynchonycteris naso.wav	78	63	6c889baab74a0e21
+bat-demo-sounds/XC822005 - Blunt-eared Bat - Tomopeas ravus.wav	96	71	498d7a9834b3bfd9
+bat-demo-sounds/XC822350 - Lesser Sac-winged Bat - Saccopteryx leptura.wav	133	94	8b2b6302757c31c7
+bat-demo-sounds/XC822579 - Lesser Myotis - Myotis blythii.wav	103	96	822052185aedc667
+bat-demo-sounds/XC822580 - Lesser Myotis - Myotis blythii.wav	30	23	feea2d982f8b6b74
+bat-demo-sounds/XC822581 - Alcathoe Whiskered Myotis - Myotis alcathoe.wav	32	27	eea52064edf6fa87
+bat-demo-sounds/XC822916 - Pallas's Mastiff Bat - Molossus molossus.wav	92	70	d74c410ceb2b386f
+bat-demo-sounds/XC822917 - Pallas's Mastiff Bat - Molossus molossus.wav	185	153	cb00a0985c5d908a
+bat-demo-sounds/XC822919 - Common Black Mastiff Bat - Molossus rufus.wav	177	119	f570fe74df69c744
+bat-demo-sounds/XC822920 - Common Black Mastiff Bat - Molossus rufus.wav	70	49	16b321ce121d2af9
+bat-demo-sounds/XC822921 - Black-winged Little Yellow Bat - Rhogeessa tumida.wav	190	137	9986f5efc08e5a3c
+bat-demo-sounds/XC822922 - Black-winged Little Yellow Bat - Rhogeessa tumida.wav	260	202	b5057db7cb39ff30
+bat-demo-sounds/XC822923 - Greater Sac-winged Bat - Saccopteryx bilineata.wav	177	100	ee61f356c14b3b97
+bat-demo-sounds/XC822978 - Fringe-lipped Bat - Trachops cirrhosus.wav	70	46	4756d93f4480bb21
 bat-demo-sounds/XC823130 - Caracciolo's Stripe-faced Bat - Vampyrodes caraccioli.wav	13	9	8de0489e69e718cf
-bat-demo-sounds/XC823132 - Sowell's Short-tailed Bat - Carollia sowelli.wav	25	21	3b2a3106de735e5f
-bat-demo-sounds/XC823144 - Common Vampire Bat - Desmodus rotundus.wav	54	51	e39455fd05753085
-bat-demo-sounds/XC823154 - Little Yellow-shouldered Bat - Sturnira lilium.wav	78	55	5a71130dad451c51
-bat-demo-sounds/XC823155 - Great Fruit-eating Bat - Artibeus lituratus.wav	85	55	b978281b4a766ae7
-bat-demo-sounds/XC823157 - Northern Little Yellow-eared Bat - Vampyressa thyone.wav	18	11	b2bb677217966e1c
-bat-demo-sounds/XC823559 - Common Black Myotis - Myotis nigricans.wav	349	168	0cbe8655160ab02d
-bat-demo-sounds/XC823573 - Velvety Fruit-eating Bat - Enchisthenes hartii.wav	613	217	d1b4bfb2309d85e3
-bat-demo-sounds/XC824042 - Sowell's Short-tailed Bat - Carollia sowelli.wav	45	37	955acc3f7cc35ad3
-bat-demo-sounds/XC824078 - Mediterranean Horseshoe Bat - Rhinolophus euryale.wav	67	65	1d2d8452ab4b278a
-bat-demo-sounds/XC825084 - Niceforo's Big-eared Bat - Trinycteris nicefori.wav	43	21	3ffc3c3ab17520db
-bat-demo-sounds/XC825336 - Soundscape - Sonus naturalis.wav	54	46	efbcb2cb325f3d34
-bat-demo-sounds/XC825957 - Orange-throated Bat - Lampronycteris brachyotis.wav	50	23	e5b9a3557ef9a6c5
-bat-demo-sounds/XC826213 - Goldman's Nectar Bat - Lonchophylla concava.wav	8	4	9007d115efff60a6
+bat-demo-sounds/XC823132 - Sowell's Short-tailed Bat - Carollia sowelli.wav	24	19	3113e814e6b4b93b
+bat-demo-sounds/XC823144 - Common Vampire Bat - Desmodus rotundus.wav	57	52	22d83b2738945a98
+bat-demo-sounds/XC823154 - Little Yellow-shouldered Bat - Sturnira lilium.wav	78	53	de777a774fdf2ce4
+bat-demo-sounds/XC823155 - Great Fruit-eating Bat - Artibeus lituratus.wav	81	56	70cb3b0821ab8f63
+bat-demo-sounds/XC823157 - Northern Little Yellow-eared Bat - Vampyressa thyone.wav	20	17	c8765945cf07a789
+bat-demo-sounds/XC823559 - Common Black Myotis - Myotis nigricans.wav	298	149	139fad1de09ec65c
+bat-demo-sounds/XC823573 - Velvety Fruit-eating Bat - Enchisthenes hartii.wav	1078	204	261e653b07fae920
+bat-demo-sounds/XC824042 - Sowell's Short-tailed Bat - Carollia sowelli.wav	45	36	e4325f52641dc896
+bat-demo-sounds/XC824078 - Mediterranean Horseshoe Bat - Rhinolophus euryale.wav	69	66	51ed4f05be2c47a2
+bat-demo-sounds/XC825084 - Niceforo's Big-eared Bat - Trinycteris nicefori.wav	46	25	fc46cb856a5448f2
+bat-demo-sounds/XC825336 - Soundscape - Sonus naturalis.wav	55	45	e395730f270cd61b
+bat-demo-sounds/XC825957 - Orange-throated Bat - Lampronycteris brachyotis.wav	51	24	c652cdb3863dabe5
+bat-demo-sounds/XC826213 - Goldman's Nectar Bat - Lonchophylla concava.wav	8	4	fb444f74dd64a550
 bat-demo-sounds/XC826214 - Goldman's Nectar Bat - Lonchophylla concava.wav	11	9	554bc40a25bec8ea
-bat-demo-sounds/XC827322 - Bornean Horseshoe Bat - Rhinolophus borneensis.wav	1207	1137	396bdae96633f9c8
-bat-demo-sounds/XC827655 - Acuminate Horseshoe Bat - Rhinolophus acuminatus.wav	949	561	af46803ebd3f4779
-bat-demo-sounds/XC830021 - Bechstein's Myotis - Myotis bechsteinii.wav	65	49	691a64701223b9ad
-bat-demo-sounds/XC830023 - Bechstein's Myotis - Myotis bechsteinii.wav	50	45	906e34d604232133
-bat-demo-sounds/XC837607 - Pallid Bat - Antrozous pallidus.wav	34	31	b5374fbf8f12d3d1
-bat-demo-sounds/XC837608 - Fringed Myotis - Myotis thysanodes.wav	86	81	1657b01b0c07be11
-bat-demo-sounds/XC838106 - Dobson's Lesser Mustached Bat - Pteronotus psilotis.wav	77	52	11f21dda14f5b87e
-bat-demo-sounds/XC838108 - Thomas's Naked-backed Bat - Pteronotus fulvus.wav	46	41	59ed8f6a45f27819
-bat-demo-sounds/XC838110 - Yucatan Yellow Bat - Rhogeessa aenea.wav	85	74	ad6e44bcdf75e9a3
-bat-demo-sounds/XC838114 - Northern Hairy-legged Myotis - Myotis pilosatibialis.wav	135	126	1e6a344b668c74fa
-bat-demo-sounds/XC838116 - Alvarez's Mastiff Bat - Molossus alvarezi.wav	63	61	66e19f7720bd45b9
-bat-demo-sounds/XC838306 - Lesser Dog-like Bat - Peropteryx macrotis.wav	89	70	cddcc7c96e360cbc
-bat-demo-sounds/XC838313 - Northern Black Mastiff Bat - Molossus nigricans.wav	369	146	ea9b4d0dd1e331a8
-bat-demo-sounds/XC838455 - Honduran White Bat - Ectophylla alba.wav	4	3	c925d076ea7e0307
-bat-demo-sounds/XC838712 - Southern Hairy-legged Myotis - Myotis keaysi.wav	99	11	48a971893bd48762
-bat-demo-sounds/XC838716 - Southern Hairy-legged Myotis - Myotis keaysi.wav	109	93	0a43266f4ddba7b0
-bat-demo-sounds/XC838726 - Montane Myotis - Myotis oxyotus.wav	118	91	09351d1173bd8a38
-bat-demo-sounds/XC838798 - Eurasian Particolored Bat - Vespertilio murinus.wav	177	143	0286f4f3bf2d7234
+bat-demo-sounds/XC827322 - Bornean Horseshoe Bat - Rhinolophus borneensis.wav	1110	1039	c99e3391c8e6fab7
+bat-demo-sounds/XC827655 - Acuminate Horseshoe Bat - Rhinolophus acuminatus.wav	923	565	7d39dd67503e8460
+bat-demo-sounds/XC830021 - Bechstein's Myotis - Myotis bechsteinii.wav	63	45	e403431e151c6d07
+bat-demo-sounds/XC830023 - Bechstein's Myotis - Myotis bechsteinii.wav	52	40	b308b339286c58c2
+bat-demo-sounds/XC837607 - Pallid Bat - Antrozous pallidus.wav	39	24	db3d9f7652f34c2a
+bat-demo-sounds/XC837608 - Fringed Myotis - Myotis thysanodes.wav	86	72	398480052a6c7d67
+bat-demo-sounds/XC838106 - Dobson's Lesser Mustached Bat - Pteronotus psilotis.wav	77	52	423729c08a54824a
+bat-demo-sounds/XC838108 - Thomas's Naked-backed Bat - Pteronotus fulvus.wav	46	39	d61b9f49f2dcad81
+bat-demo-sounds/XC838110 - Yucatan Yellow Bat - Rhogeessa aenea.wav	85	54	e18833086f6a8e5d
+bat-demo-sounds/XC838114 - Northern Hairy-legged Myotis - Myotis pilosatibialis.wav	131	102	1ca9acb849c48360
+bat-demo-sounds/XC838116 - Alvarez's Mastiff Bat - Molossus alvarezi.wav	63	48	b4c84d048dccea4f
+bat-demo-sounds/XC838306 - Lesser Dog-like Bat - Peropteryx macrotis.wav	89	70	231249348b553010
+bat-demo-sounds/XC838313 - Northern Black Mastiff Bat - Molossus nigricans.wav	371	133	a5fe4a42b1d357d3
+bat-demo-sounds/XC838455 - Honduran White Bat - Ectophylla alba.wav	10	9	15effed5cbec6fb3
+bat-demo-sounds/XC838712 - Southern Hairy-legged Myotis - Myotis keaysi.wav	209	18	fcf12978feb22e03
+bat-demo-sounds/XC838716 - Southern Hairy-legged Myotis - Myotis keaysi.wav	112	87	30a4cfb426c9c2d4
+bat-demo-sounds/XC838726 - Montane Myotis - Myotis oxyotus.wav	129	82	67675cffc27e21f3
+bat-demo-sounds/XC838798 - Eurasian Particolored Bat - Vespertilio murinus.wav	209	131	a5bbf75c3e6186ff
 bat-demo-sounds/XC839630 - Highland Yellow-shouldered Bat - Sturnira ludovici.wav	20	19	a02cdcc531379660
 bat-demo-sounds/XC839631 - Highland Yellow-shouldered Bat - Sturnira ludovici.wav	18	18	107b52e40eebf113
-bat-demo-sounds/XC839651 - Commissaris's Long-tongued Bat - Glossophaga commissarisi.wav	130	111	28c2ce5c50a890a4
+bat-demo-sounds/XC839651 - Commissaris's Long-tongued Bat - Glossophaga commissarisi.wav	139	120	23d74f2e5edbf4fb
 bat-demo-sounds/XC839654 - Orange Nectar Bat - Lonchophylla robusta.wav	40	37	4d3ebbdd53e8c1e7
-bat-demo-sounds/XC839655 - Orange Nectar Bat - Lonchophylla robusta.wav	61	51	db03f31bab4cfbea
-bat-demo-sounds/XC839659 - Pale Spear-nosed Bat - Phyllostomus discolor.wav	57	51	ea0b9ca1e66f6f13
-bat-demo-sounds/XC840308 - Bird-like Noctule - Nyctalus aviator.wav	55	0	363f015b0a087dd3
-bat-demo-sounds/XC843108 - Heart-nosed False-vampire - Cardioderma cor.wav	261	98	6f6ebc7c4a62bfea
-bat-demo-sounds/XC843493 - Lappet-eared Free-tailed Bat - Mops major.wav	132	43	6c3e9babb5218450
-bat-demo-sounds/XC843524 - Mount Gargues Pipistrelle - Pipistrellus aero.wav	385	175	c56849c3a5a1352c
-bat-demo-sounds/XC843530 - Common Butterfly Bat - Glauconycteris argentata.wav	89	52	910e06413270106f
-bat-demo-sounds/XC843531 - Common Butterfly Bat - Glauconycteris argentata.wav	112	79	48135160334c9bb9
-bat-demo-sounds/XC843532 - African Long-fingered Bat - Miniopterus africanus.wav	195	123	1c99cc6d0f7d5148
-bat-demo-sounds/XC843534 - Natal Long-fingered Bat - Miniopterus natalensis.wav	233	186	9d9e6ab27e927495
-bat-demo-sounds/XC843537 - Lander's Horseshoe Bat - Rhinolophus landeri.wav	166	111	f21e50e4eb50a7c2
-bat-demo-sounds/XC843538 - Lander's Horseshoe Bat - Rhinolophus landeri.wav	180	105	9eb08403f12b8747
-bat-demo-sounds/XC843542 - Mauritian Tomb Bat - Taphozous mauritianus.wav	129	61	c26b7934d6914dca
-bat-demo-sounds/XC843544 - Rusty Pipistrelle - Pipistrellus rusticus.wav	112	67	9562de1a0ef5a046
-bat-demo-sounds/XC843548 - Little Free-tailed Bat - Mops pumilus.wav	364	133	b9ffbb66a5558f97
-bat-demo-sounds/XC843549 - Little Free-tailed Bat - Mops pumilus.wav	249	55	2f69e62dc7605b4f
-bat-demo-sounds/XC843556 - White-throated Lesser House Bat - Scotoecus albigula.wav	291	148	457f3188d152dd20
-bat-demo-sounds/XC843557 - African Yellow Bat - Scotophilus dinganii.wav	837	465	2049173f7522c330
-bat-demo-sounds/XC844384 - Gray Long-eared Bat - Plecotus austriacus.wav	7	0	4b0f8dedf67dd590
-bat-demo-sounds/XC844387 - Gray Long-eared Bat - Plecotus austriacus.wav	17	15	33c78324cfc5ea75
-bat-demo-sounds/XC882095 - Northern Ghost Bat - Diclidurus albus.wav	6	6	433c13b7ffe70ab4
-bat-demo-sounds/XC882096 - Northern Ghost Bat - Diclidurus albus.wav	15	15	f4aa8b40ea753aa6
-bat-demo-sounds/XC883290 - Big Brown Bat - Eptesicus fuscus.wav	100	62	35506724cd829d25
-bat-demo-sounds/XC883297 - Little Brown Myotis - Myotis lucifugus.wav	89	82	c164a56f2d737695
-bat-demo-sounds/XC883306 - Tricolored Bat - Perimyotis subflavus.wav	67	61	f43453fc76382745
-bat-demo-sounds/XC883523 - Eastern Small-footed Myotis - Myotis leibii.wav	188	80	7c3829cc376099df
-bat-demo-sounds/XC883525 - Little Brown Myotis - Myotis lucifugus.wav	139	129	56a30bc0a58d585f
-bat-demo-sounds/XC889809 - Big Brown Bat - Eptesicus fuscus.wav	101	92	f06fe660c7f6b8fb
-bat-demo-sounds/XC890407 - Northern Myotis - Myotis septentrionalis.wav	118	79	a5fbe044db7d6dcc
-bat-demo-sounds/XC890408 - Northern Myotis - Myotis septentrionalis.wav	22	0	aee0faba0a8686d7
+bat-demo-sounds/XC839655 - Orange Nectar Bat - Lonchophylla robusta.wav	61	51	b5be43e989fc2403
+bat-demo-sounds/XC839659 - Pale Spear-nosed Bat - Phyllostomus discolor.wav	57	51	8e1cfb43c8144a85
+bat-demo-sounds/XC840308 - Bird-like Noctule - Nyctalus aviator.wav	47	0	6dce41969f350a3d
+bat-demo-sounds/XC843108 - Heart-nosed False-vampire - Cardioderma cor.wav	256	99	4840460d5b411f59
+bat-demo-sounds/XC843493 - Lappet-eared Free-tailed Bat - Mops major.wav	142	46	88c9642de094d788
+bat-demo-sounds/XC843524 - Mount Gargues Pipistrelle - Pipistrellus aero.wav	414	155	a2f1a3793441ff6e
+bat-demo-sounds/XC843530 - Common Butterfly Bat - Glauconycteris argentata.wav	88	52	93efac9c336b7796
+bat-demo-sounds/XC843531 - Common Butterfly Bat - Glauconycteris argentata.wav	109	72	fab0346fd9f44c8b
+bat-demo-sounds/XC843532 - African Long-fingered Bat - Miniopterus africanus.wav	198	125	510e53d222f5ce89
+bat-demo-sounds/XC843534 - Natal Long-fingered Bat - Miniopterus natalensis.wav	235	171	f928e7dfa34079cc
+bat-demo-sounds/XC843537 - Lander's Horseshoe Bat - Rhinolophus landeri.wav	173	105	53121d3c369d0d6f
+bat-demo-sounds/XC843538 - Lander's Horseshoe Bat - Rhinolophus landeri.wav	193	117	055095e89fcf0b8d
+bat-demo-sounds/XC843542 - Mauritian Tomb Bat - Taphozous mauritianus.wav	129	58	4a5aa98447786154
+bat-demo-sounds/XC843544 - Rusty Pipistrelle - Pipistrellus rusticus.wav	128	70	bd3353c0cf2ac793
+bat-demo-sounds/XC843548 - Little Free-tailed Bat - Mops pumilus.wav	394	141	c861ad8a60dc4d24
+bat-demo-sounds/XC843549 - Little Free-tailed Bat - Mops pumilus.wav	245	55	bbfbd4ac8c18e10a
+bat-demo-sounds/XC843556 - White-throated Lesser House Bat - Scotoecus albigula.wav	322	149	083290bf8c0c3537
+bat-demo-sounds/XC843557 - African Yellow Bat - Scotophilus dinganii.wav	845	437	d87f501f4ecf0338
+bat-demo-sounds/XC844384 - Gray Long-eared Bat - Plecotus austriacus.wav	8	0	542867c5c3e97f3c
+bat-demo-sounds/XC844387 - Gray Long-eared Bat - Plecotus austriacus.wav	18	17	8ab73325887b1565
+bat-demo-sounds/XC882095 - Northern Ghost Bat - Diclidurus albus.wav	7	7	a1d333e0628dc7d2
+bat-demo-sounds/XC882096 - Northern Ghost Bat - Diclidurus albus.wav	15	15	7f9ec9e0637ef3c5
+bat-demo-sounds/XC883290 - Big Brown Bat - Eptesicus fuscus.wav	110	56	c636c5b763f4a1c4
+bat-demo-sounds/XC883297 - Little Brown Myotis - Myotis lucifugus.wav	90	76	2f1272604be0437b
+bat-demo-sounds/XC883306 - Tricolored Bat - Perimyotis subflavus.wav	70	58	c2ec1246b80975e2
+bat-demo-sounds/XC883523 - Eastern Small-footed Myotis - Myotis leibii.wav	187	80	03567dfc2071b205
+bat-demo-sounds/XC883525 - Little Brown Myotis - Myotis lucifugus.wav	139	126	2a27de7fc8325f98
+bat-demo-sounds/XC889809 - Big Brown Bat - Eptesicus fuscus.wav	111	89	6eb8eeaae15f54f8
+bat-demo-sounds/XC890407 - Northern Myotis - Myotis septentrionalis.wav	120	80	b1c634a307951f6d
+bat-demo-sounds/XC890408 - Northern Myotis - Myotis septentrionalis.wav	23	0	899c3ba3d6527329
 bat-demo-sounds/XC891469 - Big Free-tailed Bat - Nyctinomops macrotis.wav	0	0	cbf29ce484222325
-bat-demo-sounds/XC892143 - Black Flying Fox - Pteropus alecto.wav	175	14	3bf9c900ecfbc1c8
-bat-demo-sounds/XC892144 - Black Flying Fox - Pteropus alecto.wav	33	0	d1170bfd6ff5c5d4
+bat-demo-sounds/XC892143 - Black Flying Fox - Pteropus alecto.wav	171	19	4238f6e500f009ae
+bat-demo-sounds/XC892144 - Black Flying Fox - Pteropus alecto.wav	36	0	54906ada6cf1fae7
 bat-demo-sounds/XC892810 - Parnell's Common Mustached Bat - Pteronotus parnellii.wav	0	0	cbf29ce484222325
 bat-demo-sounds/XC892815 - Sooty Mustached Bat - Pteronotus quadridens.wav	0	0	cbf29ce484222325
-bat-demo-sounds/XC899851 - Chestnut Sac-winged Bat - Cormura brevirostris.wav	49	47	3be4633095c9922c
-bat-demo-sounds/XC906210 - Greater Myotis - Myotis myotis.wav	84	84	6b41d2a0a44c23b8
-bat-demo-sounds/XC909905 - Brazilian Free-tailed Bat - Tadarida brasiliensis.wav	711	536	6cafe9f41efbbc65
-bat-demo-sounds/XC910437 - Big Red Bat - Aeorestes egregius.wav	71	70	92278788100a8a72
-bat-demo-sounds/XC911682 - Northern Serotine - Eptesicus nilssonii.wav	53	48	1235848e08514a03
-bat-demo-sounds/XC915951 - Lesser Sac-winged Bat - Saccopteryx leptura.wav	158	134	ae907368e45f8b6a
-bat-demo-sounds/XC921254 - Tricolored Bat - Perimyotis subflavus.wav	163	158	60575fea6e2d6b2d
-bat-demo-sounds/XC924726 - Okinawa Horseshoe Bat - Rhinolophus pumilus.wav	16	2	a46231896378bef7
+bat-demo-sounds/XC899851 - Chestnut Sac-winged Bat - Cormura brevirostris.wav	46	37	9f9b5edf5f7fe435
+bat-demo-sounds/XC906210 - Greater Myotis - Myotis myotis.wav	98	81	e03371e9a8c9ccfd
+bat-demo-sounds/XC909905 - Brazilian Free-tailed Bat - Tadarida brasiliensis.wav	810	524	60e4291343ba79a6
+bat-demo-sounds/XC910437 - Big Red Bat - Aeorestes egregius.wav	71	69	2e86b010ee31fecc
+bat-demo-sounds/XC911682 - Northern Serotine - Eptesicus nilssonii.wav	62	48	64538139fcc31f89
+bat-demo-sounds/XC915951 - Lesser Sac-winged Bat - Saccopteryx leptura.wav	136	113	de1859dffcd041bb
+bat-demo-sounds/XC921254 - Tricolored Bat - Perimyotis subflavus.wav	183	147	594df438933ab13e
+bat-demo-sounds/XC924726 - Okinawa Horseshoe Bat - Rhinolophus pumilus.wav	15	0	150e213294f3b851
 bat-demo-sounds/XC924727 - Okinawa Horseshoe Bat - Rhinolophus pumilus.wav	4	0	7ef6920c31b9a33d
-bat-demo-sounds/XC925998 - Greater Noctule - Nyctalus lasiopterus.wav	25	0	b53249fa3160fbad
-bat-demo-sounds/XC928094 - Pond Myotis - Myotis dasycneme.wav	200	120	6dda8b3333ef9b52
-bat-demo-sounds/XC953337 - Madeira Pipistrelle - Pipistrellus maderensis.wav	23	23	d6025ee6a5a40d42
-bat-demo-sounds/XC954775 - Bird-like Noctule - Nyctalus aviator.wav	213	170	994823abbcb058e5
-bat-demo-sounds/XC956659 - Mauritian Tomb Bat - Taphozous mauritianus.wav	41	38	41470e86b1e2c530
-bat-demo-sounds/XC956660 - Reunion Little Mastiff Bat - Mormopterus francoismoutoui.wav	166	157	4a7c9aff69757d8c
-bat-demo-sounds/XC959643 - Egyptian Rousette - Rousettus aegyptiacus.wav	2	0	9f78963d9ad3589d
-bat-demo-sounds/XC959645 - Egyptian Rousette - Rousettus aegyptiacus.wav	12	0	0ca25ff8ccd3f5af
-bat-demo-sounds/XC959788 - Lesser Short-nosed Fruit Bat - Cynopterus brachyotis.wav	27	0	0145f027db561f5e
-bat-demo-sounds/XC968561 - Egyptian Free-tailed Bat - Tadarida aegyptiaca.wav	173	59	983e7fca6b906de0
-bat-demo-sounds/XC980394 - Homfray's Horseshoe Bat - Rhinolophus andamanensis.wav	65	54	e0da9cb4b426e063
-bat-demo-sounds/XC981817 - Andaman Horseshoe Bat - Rhinolophus cognatus.wav	55	25	d0a7119d81a4491c
-bat-demo-sounds/XC981818 - Homfray's Horseshoe Bat - Rhinolophus andamanensis.wav	87	75	646a9b2466ad30b1
-bat-demo-sounds/XC994474 - Pearson's Horseshoe Bat - Rhinolophus pearsonii.wav	575	200	5c996b1c11eb33be
-no-bat-sounds/Signature Sounds - Coffee Shop Kiosk In Shopping Centre Ambience-23.wav	92	19	aa8d1bea3ff6d2f9
-no-bat-sounds/Signature Sounds - Coffee Shop Kiosk In Shopping Centre Ambience-24.wav	106	9	0ef970f9e95f56c9
-no-bat-sounds/Signature Sounds - Coffee Shop Kiosk In Shopping Centre Ambience-30.wav	159	36	f69387077850cdc3
-no-bat-sounds/Signature Sounds - Coffee Shop Kiosk In Shopping Centre Ambience-32.wav	57	12	4971ce6dedb13184
-no-bat-sounds/Signature Sounds - Union Square Mall - Background Ambience Full Recording-1.wav	62	7	1dee56aba4061b64
-no-bat-sounds/Signature Sounds - Union Square Mall - Background Ambience Full Recording-10.wav	140	21	40d45c82ae6a93e0
-no-bat-sounds/Signature Sounds - Union Square Mall - Background Ambience Full Recording-11.wav	161	20	8b5f760604de7837
-no-bat-sounds/Signature Sounds - Union Square Mall - Background Ambience Full Recording-15.wav	72	12	14bf608e6934d481
-no-bat-sounds/Signature Sounds - Union Square Mall - Background Ambience Full Recording-18.wav	75	4	1668c59462577f93
-no-bat-sounds/Signature Sounds - Union Square Mall - Background Ambience Full Recording-19.wav	73	12	3edb20db8e18601e
-no-bat-sounds/Sonniss - 15-Electric Arc-Transformer-Static.wav	1472	748	814755433b34fd4b
-no-bat-sounds/Sonniss - Bluezone_BC0259_wilderness_flowing_water_stream_001_01.wav	1305	390	fe64e6d511a2e1cb
-no-bat-sounds/Sonniss - Bubbles in Glass Bottle Small, Gurgles, Higher Pitched.wav	1013	696	757e8e9a61b4366f
-no-bat-sounds/Sonniss - EMF_051_Smartphone.wav	1204	416	2400a703020fdcfe
-no-bat-sounds/Sonniss - EMF_164_Desktop_Computer.wav	1776	747	b092331c2a7d000e
-no-bat-sounds/Sonniss - EMF_Toaster.wav	2318	689	e53c8dc405eb6017
-no-bat-sounds/Sonniss - Electric_Mower_Engine_turn on_turn off_start_stop_mowing_grass_cutting_branches_trimming_engine_running_chopping_Long_02.wav	472	98	15fd4c33833da044
-no-bat-sounds/Sonniss - FFPA 23 Car Ford Fusion Petrol 1.6 Duratec Turn Key And Start Engine Rev In Neutral Stereo Rode NT5 ORTF MCU.wav	442	310	df2ee69468e46898
-no-bat-sounds/Sonniss - HAIL_InsJ_Hail_Interior_Glass_02_LOOP.wav	1110	557	0c14e020322dff26
-no-bat-sounds/Sonniss - HUMAN BREATH Male_Deep Mouth Inhale and Powerful Strong Exhale with Acceleration_A.wav	124	76	b12132370363b3b4
-no-bat-sounds/Sonniss - Metal_Creak_Van_Door_Back_and_Forth_Various_CO100k.wav	714	108	f4dc9a070d52b38b
-no-bat-sounds/Sonniss - Milling-Machine_02_04.wav	330	298	c1204b37a81b9691
-no-bat-sounds/Sonniss - Ocean_Cave_Resonant_Hole_Wet_Distant_Waves_02.wav	327	137	14b4bc0d9146c8c2
-no-bat-sounds/Sonniss - PM_RD_RAIN_8_MODERATE_DRIPPY.wav	1158	783	b12bf10ef7851ce4
-no-bat-sounds/Sonniss - PRB315 Northern Goshawk (Lucjan) - Call, Squawk Shriek Screech Long, Wings Flapping Movements - Sanken MF.wav	94	19	f9eaef4b840a6d0f
-no-bat-sounds/Sonniss - Pebbles - DROP - Dense - Mono.wav	360	116	d5fe1f2245fb64b3
-no-bat-sounds/Sonniss - Quadcopter YTG Fly By Slow Ext 2.wav	137	103	757b0e075fcae58d
-no-bat-sounds/Sonniss - RUSTLE Studio performed broadleaf reeds manipulation LOOP.LR.wav	854	189	eca25954e24e0e0c
-no-bat-sounds/Sonniss - SBAv_Tram Interior Ride 003.wav	210	85	945039ee22bb84ac
-no-bat-sounds/Sonniss - SBAz_Aviary 003.wav	143	43	7f10f4fa3544007d
-no-bat-sounds/Sonniss - SBahob_Serinus Canaria Domesticus Singing 013.wav	256	104	ea7ae8f69af72460
-no-bat-sounds/Sonniss - SBttp_Typewriter 001.wav	447	92	44d2eb011609373e
-no-bat-sounds/Sonniss - SBve_Chevrolet Cruze Idle 2000RPM 3000RPM 4000RPM 002 Exterior.wav	724	298	2cc4a682ab392a3e
-no-bat-sounds/Sonniss - Small Vibrating Saw - On Off Close [Dynamic Mono].wav	1006	558	72296e2570cf3c5c
-no-bat-sounds/Sonniss - The Chris Alan - Quadcopter Drone Flight - Binaural Mic - Drone On Hover Maneuver Hover Land Drone Off.wav	93	13	f21d74f6c0dc9196
-no-bat-sounds/Sonniss - amb_crickets_multiple_south_france_04.wav	302	287	604fb0a7fb4d803f
-no-bat-sounds/Sonniss - water river Guber small stream detailed close perspective stereoXY.wav	1978	973	330d616a9094ad5f
-no-bat-sounds/XC1003711 - Giant Gladiator Treefrog - Boana boans.wav	9	6	29e5ebba8d909c67
-no-bat-sounds/XC1028084 - European Badger - Meles meles.wav	568	150	329f53f4d91693f9
+bat-demo-sounds/XC925998 - Greater Noctule - Nyctalus lasiopterus.wav	23	0	02b1a98264acd6f6
+bat-demo-sounds/XC928094 - Pond Myotis - Myotis dasycneme.wav	208	119	026b605fdb4a9a21
+bat-demo-sounds/XC953337 - Madeira Pipistrelle - Pipistrellus maderensis.wav	24	16	a4a0980884ab3a58
+bat-demo-sounds/XC954775 - Bird-like Noctule - Nyctalus aviator.wav	184	117	30d9f75c63390131
+bat-demo-sounds/XC956659 - Mauritian Tomb Bat - Taphozous mauritianus.wav	40	32	5aabf2f5b220fcd7
+bat-demo-sounds/XC956660 - Reunion Little Mastiff Bat - Mormopterus francoismoutoui.wav	175	143	86b44d2903e6bd4c
+bat-demo-sounds/XC959643 - Egyptian Rousette - Rousettus aegyptiacus.wav	3	0	317d00728b5b87d3
+bat-demo-sounds/XC959645 - Egyptian Rousette - Rousettus aegyptiacus.wav	13	0	a4b08b1f3d9d9fe2
+bat-demo-sounds/XC959788 - Lesser Short-nosed Fruit Bat - Cynopterus brachyotis.wav	26	0	87d6d902b1a6cb61
+bat-demo-sounds/XC968561 - Egyptian Free-tailed Bat - Tadarida aegyptiaca.wav	182	62	824b8356a381f291
+bat-demo-sounds/XC980394 - Homfray's Horseshoe Bat - Rhinolophus andamanensis.wav	73	53	facbe498eab9c2f9
+bat-demo-sounds/XC981817 - Andaman Horseshoe Bat - Rhinolophus cognatus.wav	55	23	381445ed6fc85a9e
+bat-demo-sounds/XC981818 - Homfray's Horseshoe Bat - Rhinolophus andamanensis.wav	79	68	158ae0ad02e99f43
+bat-demo-sounds/XC994474 - Pearson's Horseshoe Bat - Rhinolophus pearsonii.wav	564	185	28e45040ac547ff4
+no-bat-sounds/Signature Sounds - Coffee Shop Kiosk In Shopping Centre Ambience-23.wav	86	17	6c4bd2eca971d999
+no-bat-sounds/Signature Sounds - Coffee Shop Kiosk In Shopping Centre Ambience-24.wav	103	18	9276716570c9c6b9
+no-bat-sounds/Signature Sounds - Coffee Shop Kiosk In Shopping Centre Ambience-30.wav	157	27	397f86a6a6eedcec
+no-bat-sounds/Signature Sounds - Coffee Shop Kiosk In Shopping Centre Ambience-32.wav	52	11	178fbc2812823d60
+no-bat-sounds/Signature Sounds - Union Square Mall - Background Ambience Full Recording-1.wav	64	7	0243047904ad95c3
+no-bat-sounds/Signature Sounds - Union Square Mall - Background Ambience Full Recording-10.wav	135	20	2e09428bec5e310f
+no-bat-sounds/Signature Sounds - Union Square Mall - Background Ambience Full Recording-11.wav	157	21	d596d02b8e8fa829
+no-bat-sounds/Signature Sounds - Union Square Mall - Background Ambience Full Recording-15.wav	71	12	bda6377d13deaf6d
+no-bat-sounds/Signature Sounds - Union Square Mall - Background Ambience Full Recording-18.wav	66	4	29c00d24c694b9f8
+no-bat-sounds/Signature Sounds - Union Square Mall - Background Ambience Full Recording-19.wav	69	11	48789ce4eff0d99b
+no-bat-sounds/Sonniss - 15-Electric Arc-Transformer-Static.wav	1471	717	eb3bdb5ea58e9c20
+no-bat-sounds/Sonniss - Bluezone_BC0259_wilderness_flowing_water_stream_001_01.wav	1338	380	d2b4269b441f4f90
+no-bat-sounds/Sonniss - Bubbles in Glass Bottle Small, Gurgles, Higher Pitched.wav	1007	685	b6bb5524515271c9
+no-bat-sounds/Sonniss - EMF_051_Smartphone.wav	1199	377	38b281c7c7088951
+no-bat-sounds/Sonniss - EMF_164_Desktop_Computer.wav	1799	1215	55a965abc51bb97d
+no-bat-sounds/Sonniss - EMF_Toaster.wav	2325	625	58862073186038f1
+no-bat-sounds/Sonniss - Electric_Mower_Engine_turn on_turn off_start_stop_mowing_grass_cutting_branches_trimming_engine_running_chopping_Long_02.wav	483	94	3323578a60b1c28b
+no-bat-sounds/Sonniss - FFPA 23 Car Ford Fusion Petrol 1.6 Duratec Turn Key And Start Engine Rev In Neutral Stereo Rode NT5 ORTF MCU.wav	453	326	438a3402f68e5968
+no-bat-sounds/Sonniss - HAIL_InsJ_Hail_Interior_Glass_02_LOOP.wav	1120	562	ba8acfee350de941
+no-bat-sounds/Sonniss - HUMAN BREATH Male_Deep Mouth Inhale and Powerful Strong Exhale with Acceleration_A.wav	94	48	f2b2059b8cc4ac44
+no-bat-sounds/Sonniss - Metal_Creak_Van_Door_Back_and_Forth_Various_CO100k.wav	740	93	f1072f39e5d0be41
+no-bat-sounds/Sonniss - Milling-Machine_02_04.wav	327	283	6f7e753d1e71a2af
+no-bat-sounds/Sonniss - Ocean_Cave_Resonant_Hole_Wet_Distant_Waves_02.wav	330	138	ed6213ccf7fffd7c
+no-bat-sounds/Sonniss - PM_RD_RAIN_8_MODERATE_DRIPPY.wav	1151	763	2c4074ab007ae7c6
+no-bat-sounds/Sonniss - PRB315 Northern Goshawk (Lucjan) - Call, Squawk Shriek Screech Long, Wings Flapping Movements - Sanken MF.wav	99	16	8e0bf2e121acebf0
+no-bat-sounds/Sonniss - Pebbles - DROP - Dense - Mono.wav	376	117	557b09c4e2335eb2
+no-bat-sounds/Sonniss - Quadcopter YTG Fly By Slow Ext 2.wav	138	102	036724ddf818ecdb
+no-bat-sounds/Sonniss - RUSTLE Studio performed broadleaf reeds manipulation LOOP.LR.wav	862	194	d601ab5bca7861e7
+no-bat-sounds/Sonniss - SBAv_Tram Interior Ride 003.wav	208	82	42705e0e7b6cb6ca
+no-bat-sounds/Sonniss - SBAz_Aviary 003.wav	142	41	a82753517f226b58
+no-bat-sounds/Sonniss - SBahob_Serinus Canaria Domesticus Singing 013.wav	244	92	bc77851f220135e4
+no-bat-sounds/Sonniss - SBttp_Typewriter 001.wav	469	20	80ea93b83017c040
+no-bat-sounds/Sonniss - SBve_Chevrolet Cruze Idle 2000RPM 3000RPM 4000RPM 002 Exterior.wav	735	288	b89db52d595cdb6b
+no-bat-sounds/Sonniss - Small Vibrating Saw - On Off Close [Dynamic Mono].wav	975	491	58e80d542d813d0b
+no-bat-sounds/Sonniss - The Chris Alan - Quadcopter Drone Flight - Binaural Mic - Drone On Hover Maneuver Hover Land Drone Off.wav	82	23	6a940193d61e1ae3
+no-bat-sounds/Sonniss - amb_crickets_multiple_south_france_04.wav	305	239	0208e2f5140f7987
+no-bat-sounds/Sonniss - water river Guber small stream detailed close perspective stereoXY.wav	2049	973	78be6a6ebef0dc18
+no-bat-sounds/XC1003711 - Giant Gladiator Treefrog - Boana boans.wav	9	6	879103dec834b222
+no-bat-sounds/XC1028084 - European Badger - Meles meles.wav	570	152	261bfd72a84c5d58
 no-bat-sounds/XC1048203 - Pallas's Squirrel - Callosciurus erythraeus.wav	4	0	0616706ae3cc3256
 no-bat-sounds/XC1053609 - Cave Swiftlet - Collocalia linchi.wav	1	0	8a68a6189c513443
-no-bat-sounds/XC1072439 - Identity unknown - Mystery mystery.wav	16	0	deeb9106ca88369b
-no-bat-sounds/XC1078076 - Northern Screamer - Chauna chavaria.wav	11	0	f3cf81f883df991e
-no-bat-sounds/XC1083547 - Lyre-tailed Nightjar - Uropsalis lyra.wav	311	20	e8172f05b04c3c7f
-no-bat-sounds/XC1083732 - White-necked Jacobin - Florisuga mellivora.wav	104	7	a5e3ac363e0d6709
-no-bat-sounds/XC1083752 - Pauraque - Nyctidromus albicollis.wav	30	2	8a8bb7c36ff1283f
+no-bat-sounds/XC1072439 - Identity unknown - Mystery mystery.wav	17	0	b989476c3975516c
+no-bat-sounds/XC1078076 - Northern Screamer - Chauna chavaria.wav	11	0	973c60152ff0c28d
+no-bat-sounds/XC1083547 - Lyre-tailed Nightjar - Uropsalis lyra.wav	287	19	62f5b00496cf0b83
+no-bat-sounds/XC1083732 - White-necked Jacobin - Florisuga mellivora.wav	103	7	d0b565c3f7a14c13
+no-bat-sounds/XC1083752 - Pauraque - Nyctidromus albicollis.wav	30	2	9b7cb6659a6ce180
 no-bat-sounds/XC1083798 - Brown-headed Spider Monkey - Ateles fusciceps.wav	5	0	93a253dc1c382945
-no-bat-sounds/XC1083971 - American Bullfrog - Aquarana catesbeiana.wav	111	17	237979c945850da2
+no-bat-sounds/XC1083971 - American Bullfrog - Aquarana catesbeiana.wav	104	17	65e3f8fa67543622
 no-bat-sounds/XC1086259 - Common Scoter - Melanitta nigra.wav	0	0	cbf29ce484222325
-no-bat-sounds/XC1099081 - Common Swift - Apus apus.wav	62	34	e8c13271d0ad1b88
+no-bat-sounds/XC1099081 - Common Swift - Apus apus.wav	49	20	70f9409f910c4018
 no-bat-sounds/XC1100511 - Common Toad - Bufo bufo.wav	4	0	c445c6a5303feaea
 no-bat-sounds/XC1101681 - Eurasian Otter - Lutra lutra.wav	3	0	133e68b7fc34083d
-no-bat-sounds/XC1135608 - Identity unknown - Mystery mystery.wav	116	54	372c806cb4ad8963
-no-bat-sounds/XC1140427 - Alpine Swift - Tachymarptis melba.wav	21	0	e9abb0ca6bec6e9c
-no-bat-sounds/XC1154613 -  - Tessellana tessellata.wav	68	44	e16178269763d0fa
-no-bat-sounds/XC1157166 - Sepia Bush-cricket - Sepiana sepium.wav	75	9	06ce3e814e46d7ee
-no-bat-sounds/XC1158214 - Lily Bush-cricket - Tylopsis lilifolia.wav	37	3	4587994550dbb417
-no-bat-sounds/XC1160786 - Asian Palm Swift - Cypsiurus balasiensis.wav	79	4	742dfc8f38e78bb0
+no-bat-sounds/XC1135608 - Identity unknown - Mystery mystery.wav	102	50	86970efae634f8ee
+no-bat-sounds/XC1140427 - Alpine Swift - Tachymarptis melba.wav	22	0	9bddd911e5615260
+no-bat-sounds/XC1154613 -  - Tessellana tessellata.wav	81	38	a6e5bea5a3a2c984
+no-bat-sounds/XC1157166 - Sepia Bush-cricket - Sepiana sepium.wav	77	8	92f8885b87c1115e
+no-bat-sounds/XC1158214 - Lily Bush-cricket - Tylopsis lilifolia.wav	38	0	90a713b424e9b47a
+no-bat-sounds/XC1160786 - Asian Palm Swift - Cypsiurus balasiensis.wav	78	0	feb067d887c75c96
 no-bat-sounds/XC1160798 - Lesser Whistling Duck - Dendrocygna javanica.wav	0	0	cbf29ce484222325
-no-bat-sounds/XC1161410 -  - Anonconotus occidentalis.wav	1370	758	913de6b799ec7ec5
-no-bat-sounds/XC1161498 -  - Neocallicrania selligera.wav	51	5	3977f25ce04ec094
-no-bat-sounds/XC1161967 - Spanish Saddle Bush-cricket - Ephippigerida areolaria.wav	29	0	b6c49a396f98ff45
-no-bat-sounds/XC1165208 -  - Platycleis albopunctata.wav	118	105	f7b020f323545cd6
-no-bat-sounds/XC1172573 - Identity unknown - Mystery mystery.wav	12	10	27b2deb57b6c74b9
-no-bat-sounds/XC1172576 - Identity unknown - Mystery mystery.wav	28	25	4c83bc0fb17b5936
-no-bat-sounds/XC1172578 - Identity unknown - Mystery mystery.wav	13	10	df2cfbd04035d606
-no-bat-sounds/XC1172609 -  - Stenobothrus lineatus.wav	187	13	dc297f25b2eb2b38
-no-bat-sounds/XC1174013 - Common Straw Grasshopper - Euchorthippus declivus.wav	487	163	be3cffa5aa771f3c
-no-bat-sounds/XC1174016 -  - Pseudochorthippus parallelus.wav	550	274	85ea3dca08a022f2
-no-bat-sounds/XC1174017 -  - Nemobius sylvestris.wav	252	95	a4dbe660c96770dc
-no-bat-sounds/XC1174132 -  - Stauroderus scalaris.wav	425	100	b352bf6a2afe638c
-no-bat-sounds/XC1175161 - Large Conehead - Ruspolia nitidula.wav	227	65	33e4570835751fa1
-no-bat-sounds/XC1180464 -  - Hexacentrus japonicus.wav	172	25	efba71c8a42a3b3c
-no-bat-sounds/XC1180736 - Eurasian Red Squirrel - Sciurus vulgaris.wav	55	0	bf2405bbeb5a85e8
-no-bat-sounds/XC1182094 - Upland Green Bush-cricket - Tettigonia cantans.wav	938	152	48471c6e112eafb4
-no-bat-sounds/XC1182099 -  - Pholidoptera aptera.wav	118	21	1adf945d7a2cf574
-no-bat-sounds/XC1182137 - Bog Bush-cricket - Metrioptera brachyptera.wav	940	374	51d280112c7560ce
-no-bat-sounds/XC1182847 - Greater White-toothed Shrew - Crocidura russula.wav	146	84	19abece0df448f30
-no-bat-sounds/XC1183922 - African Meadow Katydid - Conocephalus conocephalus.wav	13	0	dcc85d938ee5f080
-no-bat-sounds/XC1184660 - Two-spotted Cricket - Gryllus bimaculatus.wav	347	0	4bfe3f1109f677ef
-no-bat-sounds/XC1184661 -  - Eumodicogryllus bordigalensis.wav	676	46	2c13c369ef98d4a5
-no-bat-sounds/XC1185052 - Allard’s ground cricket - Allonemobius allardi.wav	428	48	5f63e2d9f7cdd048
-no-bat-sounds/XC1186683 - Italian Bow-winged Grasshopper - Chorthippus rubratibialis.wav	502	112	0481141193a04ea0
-no-bat-sounds/XC1186685 - Carlotta's Saddle Bush-cricket - Ephippiger carlottae.wav	212	9	8ce491653388565d
-no-bat-sounds/XC1186686 - Mediterranean Bush-cricket - Rhacocleis germanica.wav	98	59	8df5fa115e05cd15
-no-bat-sounds/XC1186909 - Woodland Grasshopper - Omocestus rufipes.wav	173	27	83b820f94418cf5c
-no-bat-sounds/XC818790 - Western Red Deer - Cervus elaphus.wav	256	160	af656c05bdbdb62e
+no-bat-sounds/XC1161410 -  - Anonconotus occidentalis.wav	1353	723	b7c0ffb9fb171185
+no-bat-sounds/XC1161498 -  - Neocallicrania selligera.wav	46	5	648bb9bbda41b2f4
+no-bat-sounds/XC1161967 - Spanish Saddle Bush-cricket - Ephippigerida areolaria.wav	38	0	e164cc70e38bdc2e
+no-bat-sounds/XC1165208 -  - Platycleis albopunctata.wav	132	118	5595b48a15e8fc2c
+no-bat-sounds/XC1172573 - Identity unknown - Mystery mystery.wav	14	11	0400a1ec77662f8e
+no-bat-sounds/XC1172576 - Identity unknown - Mystery mystery.wav	24	21	c43b11fd3361be80
+no-bat-sounds/XC1172578 - Identity unknown - Mystery mystery.wav	14	11	f7180628000232d6
+no-bat-sounds/XC1172609 -  - Stenobothrus lineatus.wav	176	0	e0579c2d98edc52a
+no-bat-sounds/XC1174013 - Common Straw Grasshopper - Euchorthippus declivus.wav	465	146	2ec311b760d9bac3
+no-bat-sounds/XC1174016 -  - Pseudochorthippus parallelus.wav	523	256	ef5ee0ba8b8a9de4
+no-bat-sounds/XC1174017 -  - Nemobius sylvestris.wav	244	82	19344a30363ff416
+no-bat-sounds/XC1174132 -  - Stauroderus scalaris.wav	354	78	d2d5fb130190db9f
+no-bat-sounds/XC1175161 - Large Conehead - Ruspolia nitidula.wav	217	56	167ded78eeb45d62
+no-bat-sounds/XC1180464 -  - Hexacentrus japonicus.wav	150	22	18f4fb3e95e14ea5
+no-bat-sounds/XC1180736 - Eurasian Red Squirrel - Sciurus vulgaris.wav	54	0	c4d3f0a055b1256d
+no-bat-sounds/XC1182094 - Upland Green Bush-cricket - Tettigonia cantans.wav	916	148	f3dbb85d36a4e50a
+no-bat-sounds/XC1182099 -  - Pholidoptera aptera.wav	114	27	4ab61aa03afc65db
+no-bat-sounds/XC1182137 - Bog Bush-cricket - Metrioptera brachyptera.wav	958	370	edb805a358286461
+no-bat-sounds/XC1182847 - Greater White-toothed Shrew - Crocidura russula.wav	141	77	e1daecb49887ecfd
+no-bat-sounds/XC1183922 - African Meadow Katydid - Conocephalus conocephalus.wav	15	0	dc58886e621f67bf
+no-bat-sounds/XC1184660 - Two-spotted Cricket - Gryllus bimaculatus.wav	344	0	501d0cb163740932
+no-bat-sounds/XC1184661 -  - Eumodicogryllus bordigalensis.wav	649	33	9c63f5d1db739fa6
+no-bat-sounds/XC1185052 - Allard’s ground cricket - Allonemobius allardi.wav	428	48	5667df444d4b2c67
+no-bat-sounds/XC1186683 - Italian Bow-winged Grasshopper - Chorthippus rubratibialis.wav	501	121	a1f8d6b3c2f9d0ad
+no-bat-sounds/XC1186685 - Carlotta's Saddle Bush-cricket - Ephippiger carlottae.wav	192	4	77fbd99101cba993
+no-bat-sounds/XC1186686 - Mediterranean Bush-cricket - Rhacocleis germanica.wav	112	55	1a4cad70f41b7e7a
+no-bat-sounds/XC1186909 - Woodland Grasshopper - Omocestus rufipes.wav	167	21	d4ab637a55a75855
+no-bat-sounds/XC818790 - Western Red Deer - Cervus elaphus.wav	256	169	45ac487eb67fbfdb
 no-bat-sounds/XC871079 - Ring-necked Duck - Aythya collaris.wav	2	0	4761214dd9711ed5
-no-bat-sounds/XC871135 - Northern Shoveler - Spatula clypeata.wav	34	0	796ddc2e870df3dd
+no-bat-sounds/XC871135 - Northern Shoveler - Spatula clypeata.wav	25	0	6c119bf676ca6590
 no-bat-sounds/XC872893 - Wood Duck - Aix sponsa.wav	0	0	cbf29ce484222325
-no-bat-sounds/XC872896 - Eurasian Wigeon - Mareca penelope.wav	93	3	5d2ff33c80ff5be2
-no-bat-sounds/XC874757 - Blackish Meadow Katydid - Conocephalus semivittatus.wav	36	8	d9405ad215fe1bf6
-no-bat-sounds/XC874892 -  - Hexacentrus unicolor.wav	216	0	0b2f0ae13e7b2d31
-no-bat-sounds/XC875004 -  - Mecopoda elongata.wav	2380	655	3ca92c65df45ecb2
-no-bat-sounds/XC911013 - Bicolored White-toothed Shrew - Crocidura leucodon.wav	20	0	b19d1e7e44729d72
-no-bat-sounds/XC911014 - Bicolored White-toothed Shrew - Crocidura leucodon.wav	36	7	979860c417e827d3
+no-bat-sounds/XC872896 - Eurasian Wigeon - Mareca penelope.wav	57	2	4602ea4487d03e24
+no-bat-sounds/XC874757 - Blackish Meadow Katydid - Conocephalus semivittatus.wav	34	8	62932ddd1c8ab5d3
+no-bat-sounds/XC874892 -  - Hexacentrus unicolor.wav	191	0	ce6e765857d9148f
+no-bat-sounds/XC875004 -  - Mecopoda elongata.wav	2353	427	fb7987c6c2724c54
+no-bat-sounds/XC911013 - Bicolored White-toothed Shrew - Crocidura leucodon.wav	20	0	3ea8aee792d26dea
+no-bat-sounds/XC911014 - Bicolored White-toothed Shrew - Crocidura leucodon.wav	40	7	b4fa53c8d685c027
 no-bat-sounds/XC913518 - Pyburn's Pancake Frog - Otophryne pyburni.wav	0	0	cbf29ce484222325
 no-bat-sounds/XC913744 - Variegated Tinamou - Crypturellus variegatus.wav	4	0	6bd54e7006de0d06
-no-bat-sounds/XC931013 - Common Shrew - Sorex araneus.wav	2	0	aa222227bea7489b
+no-bat-sounds/XC931013 - Common Shrew - Sorex araneus.wav	2	0	96a8bc1aaadc59d9
 no-bat-sounds/XC943538 -  - Ameerega hahneli.wav	3	0	5cc2ad9aa8bc7c9f
-no-bat-sounds/XC943542 -  - Atelopus flavescens.wav	19	3	4f474a43496a437d
+no-bat-sounds/XC943542 -  - Atelopus flavescens.wav	18	3	b530acc4552be30a
 no-bat-sounds/XC945231 -  - Psyrana tigrina.wav	2	0	b99c0150595791f4
-no-bat-sounds/XC962752 - Greater White-toothed Shrew - Crocidura russula.wav	88	24	5dbd9749d324575b
-no-bat-sounds/XC962754 - Common Shrew - Sorex araneus.wav	21	2	b8977966be1f6c08
-no-bat-sounds/XC976836 - Common Shrew - Sorex araneus.wav	32	11	a5abd049afac62b8
-no-bat-sounds/XC997031 - Identity unknown - Mystery mystery.wav	104	94	d2b65d41a12e822c
+no-bat-sounds/XC962752 - Greater White-toothed Shrew - Crocidura russula.wav	93	22	0d716011a497a19c
+no-bat-sounds/XC962754 - Common Shrew - Sorex araneus.wav	21	0	34943639fa1b117e
+no-bat-sounds/XC976836 - Common Shrew - Sorex araneus.wav	30	9	df219e7d172d6a2b
+no-bat-sounds/XC997031 - Identity unknown - Mystery mystery.wav	99	86	163492b14f6fa250

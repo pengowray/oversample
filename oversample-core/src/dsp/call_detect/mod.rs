@@ -9,7 +9,8 @@
 //! 1. [`spectrum::SpectrumAnalyzer`] makes Hann-windowed FFT columns in dB.
 //! 2. [`detector::CallDetector`] finds calls against a per-bin noise floor.
 //! 3. [`classify::CallClassifier`] sorts each detection: bat call, single,
-//!    steady tone, periodic pulses, broadband click, too low, or audible sound.
+//!    steady tone, periodic pulses, broadband click, too low, audible sound, or
+//!    the echo of a call.
 //! 4. [`scan::CallScanner`] runs the three over a recording, records each
 //!    call's contour (its loudest frequency, column by column), and at the end
 //!    groups bat calls into [`trains::CallTrain`]s.
@@ -23,6 +24,7 @@
 pub mod classify;
 pub mod content_top;
 pub mod detector;
+pub mod pieces;
 pub mod runs;
 pub mod scan;
 pub mod spectrum;
@@ -33,7 +35,8 @@ pub(crate) mod test_util;
 
 pub use content_top::{content_top_hz, scan_params_for, ContentTopEstimator};
 pub use classify::{CallClassifier, CallKind, Verdict};
-pub use detector::{CallDetector, CallEvent};
+pub use detector::{CallDetector, CallEvent, SETTLE_MS};
+pub use pieces::{detected_in, DetectedCalls, SearchSettings};
 pub use scan::{
     scan_calls, CallScanParams, CallScanResult, CallScanner, ContourPoint, DetectedCall,
 };
@@ -55,7 +58,12 @@ pub use trains::{group_trains, CallTrain, TrainParams};
 /// - `calls-4`: in a file decoded from a lossy codec (MP3, AAC, Vorbis) the
 ///   search stops at the encoder's cutoff (see [`content_top`]). The caller
 ///   sets this with [`scan_params_for`].
-pub const DETECTOR_ID: &str = "calls-4";
+/// - `calls-5`: echoes have their own kind (see [`classify`]), a gap that an echo
+///   makes in a call does not split it (see [`detector`]), calls in the first
+///   50 ms of a recording are found (see [`scan`]), a recording is searched
+///   in pieces (see [`pieces`]), and calls at one frequency and calls with long
+///   reverberation are no longer lost (see [`detector`]).
+pub const DETECTOR_ID: &str = "calls-5";
 
 /// The part of [`DETECTOR_ID`] before the version number.
 pub const DETECTOR_NAME: &str = "calls";

@@ -28,7 +28,7 @@ use std::sync::Mutex;
 
 use oversample_core::audio::loader::load_audio;
 use oversample_core::dsp::call_detect::{
-    scan_calls, scan_params_for, CallKind, CallScanParams, DETECTOR_ID,
+    detected_in, scan_params_for, CallKind, CallScanParams, DETECTOR_ID,
 };
 
 mod common;
@@ -73,6 +73,7 @@ fn kind_code(kind: CallKind) -> u8 {
         CallKind::Broadband => 5,
         CallKind::TooLow => 6,
         CallKind::Audible => 7,
+        CallKind::Echo => 8,
     }
 }
 
@@ -90,26 +91,22 @@ fn scan_file(path: &Path) -> String {
                 audio.metadata.pcm_bits().is_none(),
                 &CallScanParams::default(),
             );
-            scan_calls(&audio.samples, audio.sample_rate, &params)
+            detected_in(&audio.samples, audio.sample_rate, &params)
         });
     let result = match scanned {
         Ok(r) => r,
         Err(e) => return format!("ERR\t{e}"),
     };
     let mut h = common::Fnv::new();
-    for c in &result.calls {
+    for c in &result {
         h.bytes(&c.event.start_sample.to_le_bytes());
         h.bytes(&c.event.end_sample.to_le_bytes());
         h.bytes(&(c.event.min_freq_hz.round() as u32).to_le_bytes());
         h.bytes(&(c.event.max_freq_hz.round() as u32).to_le_bytes());
         h.bytes(&[kind_code(c.kind)]);
     }
-    let bats = result
-        .calls
-        .iter()
-        .filter(|c| c.kind == CallKind::Bat)
-        .count();
-    format!("{}\t{}\t{:016x}", result.calls.len(), bats, h.0)
+    let bats = result.iter().filter(|c| c.kind == CallKind::Bat).count();
+    format!("{}\t{}\t{:016x}", result.len(), bats, h.0)
 }
 
 /// Scan every file, a few at a time.

@@ -45,7 +45,6 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use listed::Listed;
 use parts::{in_force_line, section_head, settings_button, Fold};
-use std::rc::Rc;
 use std::sync::Arc;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -150,6 +149,12 @@ fn kind_tooltip(kind: CallKind, params: &CallScanParams) -> String {
              Settings.",
             khz(params.min_bat_hz)
         ),
+        CallKind::Echo => {
+            "Probably the echo of the call just before it. It starts within 30\u{a0}ms \
+                           of the end of that call, has no other frequencies, and is at least \
+                           10\u{a0}dB quieter (18\u{a0}dB after the first 8\u{a0}ms)."
+                .to_string()
+        }
         CallKind::Audible => format!(
             "Probably a bird, voice or footstep. The audible range (2 to {} kHz) was more than \
              4 dB above its noise floor at the same moment.",
@@ -186,10 +191,10 @@ fn row_tooltip(n: usize, call: &DetectedCall, train: Option<usize>) -> String {
 }
 
 /// The calls of the parts of a search as one, from what was found in each.
-fn joined(found: &[(PartOf, Rc<Found>)]) -> Option<Found> {
+fn joined(found: &[(PartOf, Found)]) -> Option<Found> {
     let (part, last) = found.last()?;
     if part.is_none() {
-        return Some((**last).clone());
+        return Some(last.clone());
     }
     let parts = found
         .iter()

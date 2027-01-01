@@ -11,8 +11,8 @@ use crate::call_figures::{self, csv, index_shown, text, Compared, Listed, ShownC
 use crate::canvas::call_marks::{CallPoint, TYPICAL_COLOR};
 use crate::components::bat_book_menu::region_text;
 use crate::components::off_button::OffButton;
-use crate::dsp::call_shape::sequence::{duty_cycle, intervals, phases, Phase, Spread};
-use crate::dsp::call_shape::{CallFigures, CallsOfPart, MarkedSound, Which, FAINT_DB};
+use crate::dsp::call_shape::sequence::{counted, Phase, Sequence, Spread};
+use crate::dsp::call_shape::{CallFigures, CallsOfPart, MarkedSound, Which};
 use crate::dsp::pulse_find::PulseBand;
 use crate::format_time::format_time_range_short;
 use crate::format_units::khz_range;
@@ -44,8 +44,8 @@ const LEAST_FOR_RANGE: usize = 4;
 struct List {
     part: Part,
     calls: Arc<Vec<CallFigures>>,
-    /// Sounds near the noise that were found, listed or not.
-    faint: usize,
+    /// How many sounds are no bat calls and no echoes, listed or not.
+    others: usize,
     /// The part was measured as one sound, because no call was found in it.
     is_marked: bool,
 }
@@ -207,12 +207,15 @@ fn comparison(call: &CallFigures, f: &Fit) -> impl IntoView {
     }
 }
 
-/// The calls whose figures are compared with each other: without clicks,
-/// unless there is nothing else.
+/// The calls whose figures are compared with each other: without echoes and
+/// other sounds beside bat calls, and without clicks unless there is nothing
+/// else.
 fn alike(calls: &[CallFigures]) -> Vec<&CallFigures> {
-    let sweeps: Vec<&CallFigures> = calls.iter().filter(|c| c.sweep.is_some()).collect();
+    let own = calls.iter().zip(counted(calls));
+    let own: Vec<&CallFigures> = own.filter_map(|(c, counts)| counts.then_some(c)).collect();
+    let sweeps: Vec<&CallFigures> = own.iter().copied().filter(|c| c.sweep.is_some()).collect();
     if sweeps.is_empty() {
-        calls.iter().collect()
+        own
     } else {
         sweeps
     }
@@ -250,12 +253,12 @@ fn ordinal(n: u8) -> String {
 }
 
 /// From the first to the last call of each feeding buzz, seconds.
-fn buzzes(calls: &[CallFigures]) -> Vec<(f64, f64)> {
-    let phases = phases(calls);
+fn buzzes(calls: &[CallFigures], row: &Sequence) -> Vec<(f64, f64)> {
     let mut out: Vec<(f64, f64)> = Vec::new();
     let mut before = false;
-    for (c, p) in calls.iter().zip(phases) {
-        let is_buzz = p == Some(Phase::Buzz);
+    let each = calls.iter().zip(&row.phases).zip(&row.counted);
+    for ((c, p), _) in each.filter(|(_, counts)| **counts) {
+        let is_buzz = *p == Some(Phase::Buzz);
         match out.last_mut().filter(|_| before) {
             Some(last) if is_buzz => last.1 = c.end_s,
             _ if is_buzz => out.push((c.start_s, c.end_s)),
@@ -285,17 +288,20 @@ pub(crate) fn CallFiguresPanel() -> impl IntoView {
 
     let part =
         Memo::new(move |_| region::shown_part(state, tabs::needs(RightSidebarTab::CallFigures)?));
-    let searched = Memo::new(move |_| {
-        let rate = part.with(|p| p.as_ref().map(|p| p.sound.key.rate))?;
-        Some(pulses::band_of(state, Bands::tracked(state), rate))
+    let sound = Memo::new(move |_| part.with(|p| p.as_ref().map(|p| p.sound.clone())));
+    let settings = Memo::new(move |_| call_figures::settings(state, &sound.get()?));
+    Effect::new(move |_| {
+        if let Some(sound) = sound.get() {
+            call_figures::find_settings(state, &sound);
+        }
     });
     let found = follow::<CallsOfPart>(state, move || {
         let part = part.get()?;
         Some(Wanted {
-            settings: searched.get()?,
+            settings: settings.get()?,
             join: Which {
                 within: part.band.map(within),
-                faint: state.call_figures.faint().get(),
+                others: state.call_figures.others().get(),
             },
             part,
         })
@@ -316,10 +322,7 @@ pub(crate) fn CallFiguresPanel() -> impl IntoView {
         nothing_found.then(|| Wanted {
             settings: marked_band(
                 &part,
-                searched.get().unwrap_or(PulseBand {
-                    lo_hz: 300.0,
-                    hi_hz: part.sound.key.rate as f32 / 2.0,
-                }),
+                pulses::band_of(state, Bands::tracked(state), part.sound.key.rate),
             ),
             join: (),
             part,
@@ -337,7 +340,7 @@ pub(crate) fn CallFiguresPanel() -> impl IntoView {
                 return Some(List {
                     part: f.part.clone(),
                     calls: Arc::new(vec![call]),
-                    faint: 0,
+                    others: 0,
                     is_marked: true,
                 });
             }
@@ -345,7 +348,7 @@ pub(crate) fn CallFiguresPanel() -> impl IntoView {
         Some(List {
             part: f.part.clone(),
             calls: Arc::new(f.out.calls.clone()),
-            faint: f.out.faint,
+            others: f.out.others,
             is_marked: false,
         })
     };
@@ -357,11 +360,19 @@ pub(crate) fn CallFiguresPanel() -> impl IntoView {
         _ => false,
     });
     Effect::new(move |_| {
-        let listed = list.get().map(|l| Listed {
+        let list = list.get();
+        // Kept when the tab is closed, so that the marks stay.
+        let without_bats = list.as_ref().filter(|l| l.others > 0);
+        let without_bats = without_bats
+            .filter(|l| !l.calls.iter().any(CallFigures::is_bat_call))
+            .map(|l| l.part.sound.id());
+        if state.call_figures.without_bats().get_untracked() != without_bats {
+            state.call_figures.without_bats().set(without_bats);
+        }
+        state.call_figures.listed().set(list.map(|l| Listed {
             sound: l.part.sound.id(),
             calls: l.calls,
-        });
-        state.call_figures.listed().set(listed);
+        }));
     });
 
     let index = Memo::new(move |_| {
@@ -433,11 +444,23 @@ pub(crate) fn CallFiguresPanel() -> impl IntoView {
         );
     };
 
+    let no_bats = move || {
+        let has_others_only = list.with(|l| {
+            l.as_ref()
+                .is_some_and(|l| l.others > 0 && !l.calls.iter().any(CallFigures::is_bat_call))
+        });
+        has_others_only.then(|| {
+            view! { <div class="voice-hint cf-note">"No bat calls found. Other sounds are listed."</div> }
+        })
+    };
+
     // Above the table: the call's name, and which of the calls it is.
     let heading = move || {
-        let (n, is_marked) = list.with(|l| {
-            l.as_ref()
-                .map_or((0, false), |l| (l.calls.len(), l.is_marked))
+        let (n, is_marked, counts) = list.with(|l| {
+            l.as_ref().map_or((0, false, true), |l| {
+                let counts = index.get().and_then(|i| counted(&l.calls).get(i).copied());
+                (l.calls.len(), l.is_marked, counts.unwrap_or(true))
+            })
         });
         let Some((i, c)) = index.get().zip(call()) else {
             return ().into_any();
@@ -464,7 +487,7 @@ pub(crate) fn CallFiguresPanel() -> impl IntoView {
         view! {
             <div class="cf-heading">
                 <div class="cf-name">
-                    {text::name(c.shape)}
+                    {text::name(&c)}
                 </div>
                 {(n > 1).then(|| view! {
                     <div class="cf-steps">
@@ -474,7 +497,10 @@ pub(crate) fn CallFiguresPanel() -> impl IntoView {
                     </div>
                 })}
             </div>
-            <div class="cf-meaning">{text::meaning(c.shape)}</div>
+            <div class="cf-meaning">{text::meaning(&c)}</div>
+            {(!counts).then(|| view! {
+                <div class="voice-hint cf-note">"Left out of the medians and the sequence."</div>
+            })}
             {is_marked.then(|| view! {
                 <div class="voice-hint cf-note">
                     "No separate call found. The whole selection is measured as one sound."
@@ -580,10 +606,12 @@ pub(crate) fn CallFiguresPanel() -> impl IntoView {
         let calls = list
             .with(|l| l.as_ref().map(|l| l.calls.clone()))
             .unwrap_or_default();
-        let gaps = Spread::of(intervals(&calls).into_iter().flatten().map(|s| s * 1000.0))?;
-        let share = duty_cycle(&calls)?;
-        let buzzes = buzzes(&calls);
-        let range = (calls.len() > LEAST_FOR_RANGE).then(|| range_text(&gaps, text::ms));
+        let row = Sequence::of(&calls);
+        let gaps = Spread::of(row.intervals.iter().flatten().map(|s| s * 1000.0))?;
+        let share = row.duty_cycle?;
+        let buzzes = buzzes(&calls, &row);
+        let counted = row.counted.iter().filter(|c| **c).count();
+        let range = (counted > LEAST_FOR_RANGE).then(|| range_text(&gaps, text::ms));
         let buzz_text = match buzzes.as_slice() {
             [] => None,
             [(from, to)] => Some(format_time_range_short(*from, *to)),
@@ -716,7 +744,9 @@ pub(crate) fn CallFiguresPanel() -> impl IntoView {
     let calls = move || {
         let l = list.get().filter(|l| !l.calls.is_empty() && !l.is_marked)?;
         let n = l.calls.len();
-        let phases = phases(&l.calls);
+        let Sequence {
+            phases, counted, ..
+        } = Sequence::of(&l.calls);
         let most = if all_calls.get() { n } else { FIRST_CALLS };
         let precision = if l.part.len_secs() < 10.0 { 3 } else { 2 };
         let rows: Vec<_> = (0..n.min(most))
@@ -730,6 +760,7 @@ pub(crate) fn CallFiguresPanel() -> impl IntoView {
                     <tr
                         class="detection-row"
                         class:selected=move || index.get() == Some(i)
+                        class:cf-quiet=!counted[i]
                         on:click=move |_| show_call(i)
                     >
                         <td class="detection-col-num">{i + 1}</td>
@@ -737,7 +768,7 @@ pub(crate) fn CallFiguresPanel() -> impl IntoView {
                             {crate::format_time::format_time_display(c.start_s, precision)}
                         </td>
                         <td class="detection-col-kind">
-                            {text::name(c.shape)}
+                            {text::name(c)}
                             {phase.map(|p| view! { <span class="cf-phase">{p}</span> })}
                         </td>
                         <td class="detection-col-num">{text::khz(f64::from(c.peak_hz))}</td>
@@ -769,23 +800,28 @@ pub(crate) fn CallFiguresPanel() -> impl IntoView {
         })
     };
 
-    let faint = move || {
-        let n = list.with(|l| l.as_ref().map_or(0, |l| l.faint));
-        let on = state.call_figures.faint();
+    let others = move || {
+        // Without a bat call they are all there is to list.
+        let n = list.with(|l| {
+            let l = l.as_ref();
+            let l = l.filter(|l| l.calls.iter().any(CallFigures::is_bat_call));
+            l.map_or(0, |l| l.others)
+        });
+        let on = state.call_figures.others();
         (n > 0).then(|| {
             let sounds = if n == 1 { "sound" } else { "sounds" };
             view! {
                 <div
-                    class="cf-faint"
-                    title=format!("Less than {FAINT_DB:.0} dB over the noise beside it. The length and name of such a sound are often wrong.")
+                    class="cf-others"
+                    title="Tones, noise and other sounds that are probably not bat calls"
                 >
                     <span>
                         {move || {
                             let state = if on.get() { "included" } else { "left out" };
-                            format!("{n} faint {sounds} {state}")
+                            format!("{n} other {sounds} {state}")
                         }}
                     </span>
-                    <button class="cf-link" on:click=move |_| on.update(|f| *f = !*f)>
+                    <button class="cf-link" on:click=move |_| on.update(|o| *o = !*o)>
                         {move || if on.get() { "Hide" } else { "Show" }}
                     </button>
                 </div>
@@ -796,9 +832,10 @@ pub(crate) fn CallFiguresPanel() -> impl IntoView {
     let nothing = move || {
         let is_empty = list.with(|l| l.as_ref().is_some_and(|l| l.calls.is_empty()));
         let is_done = found.shown.with(|f| f.as_ref().is_some_and(|f| f.complete));
-        let band = searched.get()?;
+        let rate = sound.with(|s| s.as_ref().map(|s| s.key.rate))?;
+        let (lo, hi) = settings.get()?.range_hz(rate)?;
         (is_empty && is_done && !found.is_old()).then(|| {
-            let range = khz_range(band.lo_hz as i64, band.hi_hz as i64, 1);
+            let range = khz_range(lo as i64, hi as i64, 1);
             view! { <div class="voice-message">{format!("No calls or clicks found in {range}.")}</div> }
         })
     };
@@ -862,12 +899,13 @@ pub(crate) fn CallFiguresPanel() -> impl IntoView {
                 />
                 <div class="part-result" class:old=move || found.is_old()>
                     {nothing}
+                    {no_bats}
                     {heading}
                     {figures}
                     {sequence}
                     {species}
                     {calls}
-                    {faint}
+                    {others}
                 </div>
                 <div class="voice-actions cf-actions">
                     <OffButton

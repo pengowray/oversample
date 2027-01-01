@@ -571,7 +571,7 @@ pub fn Spectrogram() -> impl IntoView {
             let voice_followed = voice_strip.followed.get();
             let call_marks = call_strip.shows.get().then(|| {
                 let shown = state.call_figures.shown().get();
-                (call_strip.pieces.get(), shown, call_strip.faint.get())
+                (call_strip.pieces.get(), shown, call_strip.others.get())
             });
             let voice_hop_s = f64::from(state.voice.settings().get().params().hop_s);
             let main_view = state.viewmode.main_view().get();
@@ -1640,7 +1640,7 @@ pub fn Spectrogram() -> impl IntoView {
                     }
 
                     // The calls' paths and names.
-                    if let Some((pieces, shown, faint)) = call_marks.as_ref() {
+                    if let Some((pieces, shown, others)) = call_marks.as_ref() {
                         let labelled: Vec<f64> = files
                             .get(idx.unwrap_or(usize::MAX))
                             .filter(|_| annotations_visible)
@@ -1651,7 +1651,10 @@ pub fn Spectrogram() -> impl IntoView {
                             &ctx,
                             &crate::canvas::call_marks::CallMarks {
                                 pieces,
-                                faint: *faint,
+                                rate: files
+                                    .get(idx.unwrap_or(usize::MAX))
+                                    .map_or(1, |f| f.audio.sample_rate),
+                                others: *others,
                                 labelled: &labelled,
                                 shown: shown.as_deref(),
                             },

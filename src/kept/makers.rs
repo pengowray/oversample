@@ -3,7 +3,7 @@
 //!
 //! | Maker | `id` | `settings` | `kept` |
 //! |---|---|---|---|
-//! | In-built call detection | `calls-4` | `CallScanParams` | [`CallKeep`] |
+//! | In-built call detection | `calls-5` | `CallScanParams` | [`CallKeep`] |
 //! | BirdNET V2.4, BattyBirdNET, Perch 2.0, BirdNET+ V3.0 | `birdnet`, `battybirdnet-<region>`, `perch2`, `birdnet-v3` | [`ClassifierSettings`] | [`ClassifierKeep`] |
 //! | Birds and bats | `birds-and-bats` | [`CombinedSettings`] | [`CombinedKeep`] |
 //! | Low-gain ADC | `low-gain-1` | none | none |
@@ -196,7 +196,7 @@ pub struct NoiseScanKept {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CombinedSettings {
-    /// The in-built detector's version (`calls-4`), with `calls`.
+    /// The in-built detector's version (`calls-5`), with `calls`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detector: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -378,6 +378,9 @@ pub type Row = (&'static str, String);
 /// How many of [`call_rows`] the Call detection tab has sliders for: they
 /// come first.
 const TAB_ROWS: usize = 5;
+
+/// The rows of [`call_rows`] that are about trains only.
+pub const TRAIN_ROWS: [&str; 3] = ["Train gap", MAX_FREQ_STEP, "Min calls in a train"];
 
 /// The detector's settings as rows, in the order the Call detection tab
 /// shows the ones it has, then the others.

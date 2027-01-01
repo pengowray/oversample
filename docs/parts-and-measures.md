@@ -193,6 +193,26 @@ picture of a live pulse is made in the worker too).
 `Sound::read` gives all the samples asked for, or `None`. A calculation never
 gets fewer samples than its piece has.
 
+## Bat calls
+
+The in-built detector's calls are a `Measure`, `DetectedCalls`
+(`oversample-core/src/dsp/call_detect/pieces.rs`), with pieces of 8 s. Each piece
+also reads the 8 s before it, because the detector's noise level and kinds depend
+on them. Everything that lists calls gets them from these pieces:
+
+- the Call detection tab and Regenerate, through `call_scan::read`;
+- the Call measurements tab, its marks, CSV, Keep and the MP4 export, through
+  `CallsOfPart` (`dsp/call_shape/`). Its pieces are 2 s, because the figures take
+  20 times as long as finding the calls, but each searches the whole 8 s piece
+  around it. The two lists are therefore the same. Measuring never adds, removes,
+  joins or splits a call: change the detector for that, and raise `DETECTOR_ID`
+  and the number in `CallsOfPart::ID`.
+
+`CallsOfPart` also has sounds under the detector's band, from `pulse_find`. In a
+lossy file the search stops at the encoder's cutoff: take the settings from
+`call_scan::settings_of` or `call_figures::settings`, which are `None` until the
+cutoff is known.
+
 ## Scans
 
 A `Scan` reads the sound from start to end, in blocks of 262,144 frames (one
@@ -204,7 +224,7 @@ the blocks (`measure::testing::scan_in_blocks`).
 | Levels, waveform envelopes and Spectrogram overview | `src/level_pass.rs` | None | Every recording that is opened. One made in the app: when it is played 1:1 at more than 48 kHz, for the "Playing 1:1" card |
 | Low-gain ADC | `dsp/float_grid/low_gain.rs`, `src/low_gain_scan.rs` | None | Data analysis, Birds and bats, Regenerate |
 | Noise and digital signals | `src/classifier/noise_scan.rs` | The part | Birds and bats, Regenerate |
-| Bat calls (in-built detector) | `src/call_scan.rs` | The detector's settings and the part | Call detection, Regenerate |
+| Encoder cutoff of lossy files | `src/call_scan.rs` | None | Before a lossy file is searched for bat calls |
 | Levels for quiet windows | `LevelScan` in `src/classifier/quiet.rs` | The classifier's method | Sound clusters, after a classifier's run |
 
 - `next` says what to read next: which channels, which samples, and how much of
@@ -218,9 +238,8 @@ the blocks (`measure::testing::scan_in_blocks`).
 - `so_far` gives the result of what was read so far. The levels use it: the
   overview fills while the file is read.
 - `STAYS` is for small results that need the whole file read again. They are
-  in the store until the recording is closed. The bat calls of a long recording
-  and the levels for quiet windows take megabytes, so they count for the 96 MB
-  like the pieces.
+  in the store until the recording is closed. The levels for quiet windows of a
+  long recording take megabytes, so they count for the 96 MB like the pieces.
 
 `Ask::new(sound, settings, progress)` asks for a result, and `Ask::scan` or
 `Ask::scan_opened` waits for it. When there is a result, it comes at once. When

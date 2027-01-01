@@ -268,12 +268,13 @@ mod tests {
         CallFigures {
             start_s: 1.0,
             end_s: 1.0 + ms / 1000.0,
+            kind: None,
             shape: Shape::FmQcf,
             peak_hz: hz(&c.peak_khz, at(0.7)),
             lo_hz: at(1.0),
             hi_hz: at(0.0),
             loudest_at_s: 0.0,
-            level_db: -20.0,
+            level_db: Some(-20.0),
             over_noise_db: 40.0,
             ends_in_noise: false,
             sweep: Some(Sweep {

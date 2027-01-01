@@ -2,14 +2,18 @@
 //! measurements tab (`components::file_sidebar::call_figures_panel`) and the
 //! marks over the spectrogram (`canvas::call_marks`).
 //!
+//! The calls are those of the in-built call detector, with its settings, so the
+//! Call detection tab has the same ones.
+//!
 //! Both come from the same pieces of [`CallsOfPart`] (`crate::measure`), so a
 //! call has the same figures in the tab and in the picture. The pieces in
 //! view are measured while "Call measurements" is on in the Layers menu, also
 //! while another tab is shown: see [`CallStrip`].
 
 use crate::canvas::xform_picture::PictureXform;
-use crate::dsp::call_shape::{CallFigures, CallsOfPart};
-use crate::measure::{ahead, StripWanted};
+use crate::dsp::call_shape::sequence::counted;
+use crate::dsp::call_shape::{CallFigures, CallPiece, CallSettings, CallsOfPart};
+use crate::measure::{ahead, Priority, StripWanted};
 use crate::pip::focus::{Bands, SoundId};
 use crate::region::{pulses, tabs, Sound};
 use crate::state::store_fields::*;
@@ -61,7 +65,7 @@ const LONGEST_VIEW_S: f64 = 60.0;
 /// Sound after the view that is measured too, at least.
 const AHEAD_S: f64 = 2.0;
 
-pub type CallPieces = Vec<(oversample_core::measure::Span, Arc<Vec<CallFigures>>)>;
+pub type CallPieces = Vec<(oversample_core::measure::Span, Arc<CallPiece>)>;
 
 /// The calls in view. In the context of the main view.
 #[derive(Clone, Copy)]
@@ -69,14 +73,71 @@ pub struct CallStrip {
     pub pieces: Signal<CallPieces, LocalStorage>,
     /// The marks are on, and the picture is of the recording's own sound.
     pub shows: Memo<bool>,
-    /// Sounds near the noise have marks too.
-    pub faint: Signal<bool>,
+    pub others: Memo<OtherMarks>,
 }
 
 /// The open recording with the channels the tab measures. Tracked.
 pub fn open_sound(state: AppState) -> Option<Sound> {
     let needs = tabs::needs(RightSidebarTab::CallFigures)?;
     open_recording(state, needs.view(state))
+}
+
+/// What the calls of `sound` are found with: the settings of the call detector
+/// and the frequencies on screen. `None` until the cutoff of a lossy file is
+/// known, which [`find_settings`] looks for. Tracked.
+pub fn settings(state: AppState, sound: &Sound) -> Option<CallSettings> {
+    let params = state.call_detection_params();
+    let search = crate::call_scan::settings_of(state, sound, &params)?;
+    let rate = sound.key.rate;
+    let seen = pulses::band_of(state, Bands::tracked(state), rate);
+    Some(CallSettings::new(search, seen, rate))
+}
+
+/// [`settings`], after looking for the cutoff if it is not known yet. `None`
+/// when it is not `wanted` any more or the recording was closed.
+pub async fn settings_known(
+    state: AppState,
+    sound: &Sound,
+    wanted: &dyn Fn() -> bool,
+) -> Option<CallSettings> {
+    let params = untrack(|| state.call_detection_params());
+    let asked = || Priority::Asked;
+    crate::call_scan::find_cutoff(state, sound, &params, asked, wanted).await?;
+    untrack(|| settings(state, sound))
+}
+
+/// Looks for the cutoff of a lossy file, so that there are [`settings`].
+/// Tracked.
+pub fn find_settings(state: AppState, sound: &Sound) {
+    if settings(state, sound).is_none() {
+        let sound = sound.clone();
+        leptos::task::spawn_local(async move {
+            settings_known(state, &sound, &|| true).await;
+        });
+    }
+}
+
+/// The marks of sounds that are no bat calls.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OtherMarks {
+    Hidden,
+    /// The user wants them beside the bat calls.
+    Grey,
+    /// The tab lists them as its calls, because it found no bat call.
+    AsCalls,
+}
+
+/// Tracked.
+pub fn marks_others(state: AppState) -> OtherMarks {
+    let instead = state
+        .call_figures
+        .without_bats()
+        .with(|no_bats| no_bats.is_some() && *no_bats == open_sound(state).map(|s| s.id()));
+    match (instead, state.call_figures.others().get()) {
+        (true, _) => OtherMarks::AsCalls,
+        (false, true) => OtherMarks::Grey,
+        (false, false) => OtherMarks::Hidden,
+    }
 }
 
 /// Starts measuring what is in view while the marks are on. Call once.
@@ -96,7 +157,7 @@ pub fn install(state: AppState) {
         if to - from > LONGEST_VIEW_S {
             return None;
         }
-        let settings = pulses::band_of(state, Bands::tracked(state), sound.key.rate);
+        let settings = settings(state, &sound)?;
         let view = (sound.sample(from), sound.sample(to));
         let ahead = sound.sample((to - from).max(AHEAD_S));
         Some(StripWanted {
@@ -110,7 +171,12 @@ pub fn install(state: AppState) {
     provide_context(CallStrip {
         pieces: measured.pieces.into(),
         shows,
-        faint: state.call_figures.faint().into(),
+        others: Memo::new(move |_| marks_others(state)),
+    });
+    Effect::new(move |_| {
+        if let Some(sound) = sound.get().filter(|_| shows.get()) {
+            find_settings(state, &sound);
+        }
     });
 }
 
@@ -162,7 +228,8 @@ pub fn choose(state: AppState, sound: &SoundId, call: &CallFigures) {
     }));
 }
 
-/// The place in `calls` of the one to show: the chosen one, else the loudest.
+/// The place in `calls` of the one to show: the chosen one, else the loudest
+/// of those that are counted.
 /// A chosen one is still found when its start was measured a little
 /// differently, in another band.
 pub fn index_shown(calls: &[CallFigures], chosen_start_s: Option<f64>) -> Option<usize> {
@@ -176,6 +243,11 @@ pub fn index_shown(calls: &[CallFigures], chosen_start_s: Option<f64>) -> Option
             .filter(|&i| (calls[i].start_s - t).abs() < SAME_S)
     });
     chosen.or_else(|| {
-        (0..calls.len()).max_by(|&a, &b| calls[a].level_db.total_cmp(&calls[b].level_db))
+        let counted = counted(calls);
+        let level = |i: usize| (counted[i], calls[i].level_db.unwrap_or(f32::MIN));
+        (0..calls.len()).max_by(|&a, &b| {
+            let (a, b) = (level(a), level(b));
+            a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))
+        })
     })
 }

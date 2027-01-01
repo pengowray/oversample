@@ -1,6 +1,8 @@
 //! How a call's figures are written, in the tab, on the spectrogram and in
 //! annotations.
 
+use crate::call_annotations::kind_label;
+use crate::dsp::call_detect::CallKind;
 use crate::dsp::call_shape::{CallFigures, Shape};
 
 /// "46.9", or below 10 kHz "3.42".
@@ -43,11 +45,31 @@ pub fn frequency_and_length(call: &CallFigures) -> String {
 
 /// "FM-QCF, 46.9 kHz, 5.1 ms"
 pub fn label(call: &CallFigures) -> String {
-    format!("{}, {}", name(call.shape), frequency_and_length(call))
+    format!("{}, {}", name(call), frequency_and_length(call))
+}
+
+/// The shape of a call, and for a sound that is none, what it is.
+pub fn name(call: &CallFigures) -> &'static str {
+    match call.kind {
+        Some(
+            kind
+            @ (CallKind::Echo | CallKind::Tone | CallKind::PeriodicPulse | CallKind::Broadband),
+        ) => kind_label(kind),
+        _ => shape_name(call.shape),
+    }
+}
+
+/// What the name means.
+pub fn meaning(call: &CallFigures) -> &'static str {
+    if call.is_echo() {
+        "Probably the echo of the call before it"
+    } else {
+        shape_meaning(call.shape)
+    }
 }
 
 /// The field's names for bat calls, and plain words for the others.
-pub fn name(shape: Shape) -> &'static str {
+pub fn shape_name(shape: Shape) -> &'static str {
     match shape {
         Shape::Fm => "FM",
         Shape::FmQcf => "FM-QCF",
@@ -57,11 +79,11 @@ pub fn name(shape: Shape) -> &'static str {
         Shape::Upsweep => "Upsweep",
         Shape::Turns => "Up and down",
         Shape::Click => "Click",
+        Shape::Unclear => "Unclear shape",
     }
 }
 
-/// What the name means.
-pub fn meaning(shape: Shape) -> &'static str {
+fn shape_meaning(shape: Shape) -> &'static str {
     match shape {
         Shape::Fm => "Steep sweep down",
         Shape::FmQcf => "Steep sweep down, then nearly constant",
@@ -71,6 +93,7 @@ pub fn meaning(shape: Shape) -> &'static str {
         Shape::Upsweep => "Sweep up",
         Shape::Turns => "The frequency goes up and down",
         Shape::Click => "All frequencies at once, very short",
+        Shape::Unclear => "The frequency could not be followed",
     }
 }
 

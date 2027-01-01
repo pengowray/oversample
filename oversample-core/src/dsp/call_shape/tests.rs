@@ -1,13 +1,20 @@
 use super::*;
+use crate::dsp::call_detect::{detected_in, CallKind, CallScanParams};
 use crate::dsp::pulse_find::PulseBand;
 use crate::measure::testing::{run, run_in_one};
 use std::f64::consts::TAU;
 
 const RATE: u32 = 256_000;
 const BAND: PulseBand = PulseBand {
-    lo_hz: 12_000.0,
+    lo_hz: 5_000.0,
     hi_hz: 125_000.0,
 };
+
+/// As in the app with sounds from 5 kHz on screen.
+fn settings() -> CallSettings {
+    let search = SearchSettings::new(&CallScanParams::default());
+    CallSettings::new(search, BAND, RATE)
+}
 
 /// Noise that is the same each time.
 struct Noise(u64);
@@ -48,7 +55,7 @@ fn add(x: &mut [f32], at_s: f64, ms: f64, size: f64, parts: &[f64], hz: impl Fn(
 }
 
 fn only(x: Vec<f32>) -> CallFigures {
-    let calls = calls_in(x, RATE, BAND);
+    let calls = calls_in(x, RATE, &settings());
     assert_eq!(calls.len(), 1, "{calls:#?}");
     calls.into_iter().next().unwrap()
 }
@@ -186,7 +193,10 @@ fn an_upsweep_and_a_turning_call_have_their_names() {
     add(&mut x, 0.5, 10.0, 0.3, &[1.0], |u| {
         20_000.0 + 15_000.0 * (u * TAU / 2.0).sin()
     });
-    let shapes: Vec<Shape> = calls_in(x, RATE, BAND).iter().map(|c| c.shape).collect();
+    let shapes: Vec<Shape> = calls_in(x, RATE, &settings())
+        .iter()
+        .map(|c| c.shape)
+        .collect();
     assert_eq!(shapes, [Shape::Upsweep, Shape::Turns]);
 }
 
@@ -207,7 +217,8 @@ fn pieces_give_what_the_whole_gives() {
     for i in 0..25 {
         add(
             &mut x,
-            0.05 + 0.115 * i as f64,
+            // Not as regular as a machine.
+            0.05 + 0.115 * i as f64 + 0.004 * (i * 3 % 5) as f64,
             4.0,
             0.3,
             &[1.0],
@@ -215,8 +226,8 @@ fn pieces_give_what_the_whole_gives() {
         );
     }
     let (whole, views) = ((0, x.len() as u64), [x]);
-    let a = run::<CallsOfPart>(&BAND, &Which::default(), &views, RATE, whole).calls;
-    let b = run_in_one::<CallsOfPart>(&BAND, &Which::default(), &views, RATE, whole).calls;
+    let a = run::<CallsOfPart>(&settings(), &Which::default(), &views, RATE, whole).calls;
+    let b = run_in_one::<CallsOfPart>(&settings(), &Which::default(), &views, RATE, whole).calls;
     assert_eq!((a.len(), b.len()), (25, 25));
     for (a, b) in a.iter().zip(&b) {
         near("start", a.start_s, b.start_s, 0.000_1);
@@ -225,13 +236,13 @@ fn pieces_give_what_the_whole_gives() {
     }
     // Only those in the part, and in the frequencies asked for.
     let part = (RATE as u64, 2 * RATE as u64);
-    let some = run::<CallsOfPart>(&BAND, &Which::default(), &views, RATE, part).calls;
+    let some = run::<CallsOfPart>(&settings(), &Which::default(), &views, RATE, part).calls;
     assert!((8..=10).contains(&some.len()), "{}", some.len());
     let none = run::<CallsOfPart>(
-        &BAND,
+        &settings(),
         &Which {
             within: Some((90e3, 99e3)),
-            faint: true,
+            others: true,
         },
         &views,
         RATE,
@@ -254,12 +265,12 @@ fn a_marked_sound_is_measured_though_it_is_alone() {
 fn silence_has_no_calls() {
     let x = vec![0.0f32; RATE as usize / 2];
     let whole = (0, x.len() as u64);
-    assert!(calls_in(x.clone(), RATE, BAND).is_empty());
+    assert!(calls_in(x.clone(), RATE, &settings()).is_empty());
     assert_eq!(run::<MarkedSound>(&BAND, &(), &[x], RATE, whole), None);
 }
 
 mod in_sequence {
-    use super::super::sequence::{duty_cycle, intervals, phases, Phase, Spread};
+    use super::super::sequence::{Phase, Sequence, Spread};
     use super::*;
 
     fn at(times: &[f64], ms: f64) -> Vec<CallFigures> {
@@ -285,7 +296,7 @@ mod in_sequence {
             t += g;
             times.push(t);
         }
-        let found = phases(&at(&times, 2.0));
+        let found = Sequence::of(&at(&times, 2.0)).phases;
         assert_eq!(found[found.len() - 1], Some(Phase::Buzz));
         assert_eq!(found[7], Some(Phase::Approach));
         assert_eq!(
@@ -294,47 +305,157 @@ mod in_sequence {
         );
         // An insect keeps its pace.
         let steady: Vec<f64> = (0..40).map(|i| i as f64 * 0.01).collect();
-        assert!(phases(&at(&steady, 2.0)).iter().all(Option::is_none));
+        assert!(Sequence::of(&at(&steady, 2.0))
+            .phases
+            .iter()
+            .all(Option::is_none));
     }
 
     #[test]
     fn intervals_leave_out_the_gap_between_two_passes() {
         let calls = at(&[0.0, 0.1, 0.2, 5.0, 5.1], 5.0);
-        let gaps: Vec<f64> = intervals(&calls).into_iter().flatten().collect();
+        let row = Sequence::of(&calls);
+        let gaps: Vec<f64> = row.intervals.into_iter().flatten().collect();
         assert_eq!(gaps.len(), 3);
         near("interval", Spread::of(gaps).unwrap().median, 0.1, 1e-9);
-        near("duty", duty_cycle(&calls).unwrap(), 0.05, 1e-6);
+        near("duty", row.duty_cycle.unwrap(), 0.05, 1e-6);
+    }
+
+    #[test]
+    fn echoes_and_other_sounds_are_not_counted() {
+        let mut calls = at(&[0.0, 0.012, 0.1, 0.15, 0.2], 5.0);
+        let kinds = [CallKind::Bat, CallKind::Echo, CallKind::Bat, CallKind::Tone];
+        for (c, kind) in calls
+            .iter_mut()
+            .zip(kinds.into_iter().chain([CallKind::Single]))
+        {
+            c.kind = Some(kind);
+        }
+        let row = Sequence::of(&calls);
+        assert_eq!(row.counted, [true, false, true, false, true]);
+        assert_eq!(row.intervals, [None, None, Some(0.1), None, Some(0.1)]);
+        // Without a bat call, the tone is all there is.
+        let row = Sequence::of(&[calls[1].clone(), calls[3].clone()]);
+        assert_eq!(row.counted, [false, true]);
+    }
+}
+
+/// A tone of 30 ms at 9 kHz with slow ends, which make no click.
+fn add_low(x: &mut [f32], at_s: f64) {
+    let first = (at_s * f64::from(RATE)) as usize;
+    let n = (0.03 * f64::from(RATE)) as usize;
+    for (i, v) in x[first..first + n].iter_mut().enumerate() {
+        let level = 0.3 * (i as f64 / n as f64 * TAU / 2.0).sin().powi(2);
+        *v += (level * (TAU * 9_000.0 * i as f64 / f64::from(RATE)).sin()) as f32;
+    }
+}
+
+/// Four calls with an echo each, and a sound under the detector's
+/// band.
+fn mixed() -> Vec<f32> {
+    let mut x = quiet(1.0, 0.002);
+    let hz = |u: f64| 60_000.0 - 20_000.0 * u;
+    for i in 0..4 {
+        let at = 0.2 + 0.1 * f64::from(i);
+        add(&mut x, at, 5.0, 0.3, &[1.0], hz);
+        add(&mut x, at + 0.012, 5.0, 0.03, &[1.0], hz);
+    }
+    add_low(&mut x, 0.8);
+    x
+}
+
+#[test]
+fn bat_calls_are_listed_and_the_others_when_wanted() {
+    let x = mixed();
+    let whole = (0, x.len() as u64);
+    let views = [x];
+    let get = |others| {
+        let which = Which {
+            within: None,
+            others,
+        };
+        run::<CallsOfPart>(&settings(), &which, &views, RATE, whole)
+    };
+    let own = get(false);
+    assert_eq!(
+        (own.calls.len(), own.others, own.with_others),
+        (8, 1, false)
+    );
+    let bats = own.calls.iter().filter(|c| c.kind == Some(CallKind::Bat));
+    assert_eq!(bats.count(), 4);
+    let all = get(true);
+    assert_eq!((all.calls.len(), all.others, all.with_others), (9, 1, true));
+    assert_eq!(all.calls.iter().filter(|c| c.is_echo()).count(), 4);
+    let low = all.calls.last().unwrap();
+    assert_eq!(low.kind, None);
+    near("low", low.peak_hz.into(), 9_000.0, 200.0);
+}
+
+#[test]
+fn without_bat_calls_the_others_are_listed() {
+    let mut x = quiet(0.6, 0.002);
+    add_low(&mut x, 0.2);
+    let whole = (0, x.len() as u64);
+    let found = run::<CallsOfPart>(&settings(), &Which::default(), &[x], RATE, whole);
+    assert_eq!((found.calls.len(), found.with_others), (1, true));
+}
+
+/// Both tabs have the same sounds, whatever part is asked for.
+#[test]
+fn the_calls_are_those_of_the_detector() {
+    let mut x = mixed();
+    for _ in 0..18 {
+        x.extend(mixed());
+    }
+    let params = CallScanParams::default();
+    let found = detected_in(&x, RATE, &params);
+    let listed = calls_in(x.clone(), RATE, &settings());
+    let kinds: Vec<CallKind> = listed.iter().filter_map(|c| c.kind).collect();
+    assert_eq!(kinds, found.iter().map(|c| c.kind).collect::<Vec<_>>());
+    let part = (7 * u64::from(RATE), 9 * u64::from(RATE));
+    let all = Which {
+        within: None,
+        others: true,
+    };
+    let views = [x];
+    let listed = run::<CallsOfPart>(&settings(), &all, &views, RATE, part).calls;
+    let found = run::<DetectedCalls>(&settings().search, &(), &views, RATE, part);
+    assert!(!found.is_empty());
+    let detected = listed.iter().filter(|c| c.kind.is_some()).count();
+    assert_eq!(detected, found.len());
+}
+
+/// Also at a rate with an odd number of samples in a column.
+#[test]
+fn the_pieces_fit_into_those_of_the_detector() {
+    for rate in [
+        44_100, 96_000, 192_000, 250_000, 256_000, 312_500, 384_000, 500_000,
+    ] {
+        let total = 60 * u64::from(rate);
+        let whole = DetectedCalls::cut(&settings().search, rate, total);
+        let part = CallsOfPart::cut(&settings(), rate, total);
+        assert_eq!(whole.len % part.len, 0, "{rate}");
+        for p in part.plan(0, total, total) {
+            let around = whole.plan(p.start, p.end, total);
+            let [w] = around[..] else {
+                panic!("{rate}: {p:?} is in {} pieces", around.len())
+            };
+            assert!(p.from <= w.from && p.to >= w.to, "{rate}: {p:?}, {w:?}");
+        }
     }
 }
 
 #[test]
-fn a_faint_sound_is_counted_and_only_listed_when_wanted() {
-    let mut x = quiet(0.5, 0.002);
-    add(&mut x, 0.2, 5.0, 0.3, &[1.0], |u| 60_000.0 - 20_000.0 * u);
-    let total = x.len() as u64;
-    let clear = calls_in(x, RATE, BAND).remove(0);
-    let faint = CallFigures {
-        over_noise_db: FAINT_DB - 1.0,
-        ..clear.clone()
-    };
-    let span = CallsOfPart::cut(&BAND, RATE, total).plan(0, total, total)[0];
-    let pieces = [(span, std::sync::Arc::new(vec![clear, faint]))];
-    let get = |faint| {
-        let which = Which {
-            within: None,
-            faint,
-        };
-        let pieces = Pieces {
-            rate: RATE,
-            total,
-            start: 0,
-            end: total,
-            pieces: &pieces,
-        };
-        let found = CallsOfPart::join(&BAND, &which, &pieces);
-        (found.calls.len(), found.faint)
-    };
-    assert_eq!((get(false), get(true)), ((1, 1), (2, 1)));
+fn only_what_is_under_the_detectors_band_is_looked_for_besides() {
+    let search = || SearchSettings::new(&CallScanParams::default());
+    let low = |lo_hz, hi_hz, rate| CallSettings::new(search(), PulseBand { lo_hz, hi_hz }, rate);
+    let band = |s: &CallSettings| s.low.map(|b| (b.lo_hz, b.hi_hz));
+    assert_eq!(band(&low(300.0, 96e3, 192_000)), Some((300.0, 15_000.0)));
+    assert_eq!(band(&low(300.0, 9e3, 192_000)), Some((300.0, 9_000.0)));
+    assert_eq!(band(&low(20e3, 96e3, 192_000)), None);
+    let range = low(300.0, 96e3, 192_000).range_hz(192_000).unwrap();
+    assert_eq!(range.0, 300.0);
+    assert!(range.1 > 80_000.0, "{range:?}");
 }
 
 #[test]
@@ -343,14 +464,14 @@ fn a_call_ends_where_its_echoes_overlap() {
     // Down to a flat part, 8 ms.
     let call = || |u: f64| 26_000.0 + 24_000.0 * (-8.0 * u).exp();
     add(&mut x, 0.2, 8.0, 0.3, &[1.0], call());
-    let alone = calls_in(x.clone(), RATE, BAND);
+    let alone = calls_in(x.clone(), RATE, &settings());
     // Many echoes, from 5 ms after the call's start.
     for i in 0..9 {
         let after = 0.005 + 0.0023 * f64::from(i);
         let level = 0.1 * 0.8f64.powi(i);
         add(&mut x, 0.2 + after, 8.0, level, &[1.0], call());
     }
-    let found = calls_in(x, RATE, BAND);
+    let found = calls_in(x, RATE, &settings());
     let first = &found[0];
     assert!(alone.len() == 1 && (first.start_s - 0.2).abs() < 0.001);
     let (own, with) = (alone[0].length_ms(), first.length_ms());
@@ -382,29 +503,14 @@ fn a_call_goes_on_after_a_gap_that_an_echo_made() {
     near("over the gap", length(vec![(0.2117, 0.2157)]), 20.0, 0.5);
 }
 
+/// The detector finds one call, and the figures are of all of it.
 #[test]
-fn the_rest_of_a_call_has_its_frequency_and_comes_at_once() {
-    let mut x = quiet(0.5, 0.002);
-    add(&mut x, 0.2, 10.0, 0.2, &[1.0], |_| 57_000.0);
-    let a = only(x);
-    let after = |gap_s: f64, times: f32, harmonic: Option<Harmonic>| {
-        let mut b = a.clone();
-        let length = b.end_s - b.start_s;
-        b.start_s = a.end_s + gap_s;
-        b.end_s = b.start_s + length;
-        let s = b.sweep.as_mut().unwrap();
-        s.start_hz *= times;
-        s.harmonic = harmonic.map(|_| 1);
-        s.harmonics.extend(harmonic);
-        goes_on(&a, &b)
-    };
-    let second = |db: f32| Some(Harmonic { number: 2, db });
-    assert!(after(0.002, 1.0, None));
-    assert!(!after(0.005, 1.0, None));
-    assert!(!after(0.002, 1.3, None));
-    // Measured at the quieter first harmonic of the call.
-    assert!(after(0.002, 0.5, second(11.0)));
-    assert!(!after(0.002, 0.5, second(-11.0)));
+fn a_call_with_a_gap_has_one_set_of_figures() {
+    let mut x = quiet(0.6, 0.002);
+    add(&mut x, 0.2, 15.0, 0.3, &[1.0], |_| 82_000.0);
+    add(&mut x, 0.219, 15.0, 0.2, &[1.0], |_| 82_200.0);
+    let c = only(x);
+    near("length", c.length_ms(), 34.0, 1.0);
 }
 
 #[test]
@@ -414,5 +520,5 @@ fn calls_of_a_buzz_stay_apart() {
         let at = 0.2 + 0.007 * f64::from(i);
         add(&mut x, at, 1.5, 0.3, &[1.0], |u| 60_000.0 - 30_000.0 * u);
     }
-    assert_eq!(calls_in(x, RATE, BAND).len(), 5);
+    assert_eq!(calls_in(x, RATE, &settings()).len(), 5);
 }

@@ -396,10 +396,10 @@ pub fn in_modulated(
 /// (`oversample_core::dsp::call_detect::runs`):
 ///
 /// - noise detections in runs of one kind;
-/// - bat calls by overlapping trains, with the bat calls and single calls
-///   inside each group's box;
+/// - bat calls by overlapping trains, with the bat calls, single calls and
+///   echoes inside each group's box;
 /// - the other single calls and bat calls in no train, in runs
-///   (`CallKind::Single`).
+///   (`CallKind::Single`), and the other echoes, in runs of their own.
 ///
 /// Reactive.
 pub fn box_groups(state: AppState) -> Vec<crate::dsp::call_detect::DetectionRun> {
@@ -418,10 +418,12 @@ pub fn box_groups(state: AppState) -> Vec<crate::dsp::call_detect::DetectionRun>
             grouped[i] = true;
         }
         let mut loose = group_runs_of(calls, DEFAULT_MAX_GAP_S, DEFAULT_TRAIN_FREQ_HZ, |i, c| {
-            !grouped[i] && matches!(c.kind, CallKind::Bat | CallKind::Single)
+            !grouped[i] && matches!(c.kind, CallKind::Bat | CallKind::Single | CallKind::Echo)
         });
         for g in &mut loose {
-            g.kind = CallKind::Single;
+            if g.kind == CallKind::Bat {
+                g.kind = CallKind::Single;
+            }
         }
         out.extend(bats);
         out.extend(loose);
@@ -717,6 +719,7 @@ mod tests {
             kind,
             contour: Vec::new(),
             steady_s: 0.0,
+            gaps: Vec::new(),
         }
     }
 

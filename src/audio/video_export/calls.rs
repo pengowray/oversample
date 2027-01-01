@@ -3,12 +3,12 @@
 //! whole video before its first frame.
 
 use super::RenderParams;
-use crate::call_figures::{open_sound, CallPieces, ShownCall};
+use crate::call_figures::{
+    marks_others, open_sound, settings_known, CallPieces, OtherMarks, ShownCall,
+};
 use crate::canvas::call_marks::{draw_call_marks, CallMarks};
 use crate::canvas::xform_picture::PictureXform;
 use crate::dsp::call_shape::CallsOfPart;
-use crate::pip::focus::Bands;
-use crate::region::pulses;
 use crate::state::store_fields::*;
 use crate::state::AppState;
 use leptos::prelude::*;
@@ -33,7 +33,8 @@ pub fn wanted(state: AppState) -> bool {
 /// The calls of a video.
 pub struct ForVideo {
     pieces: CallPieces,
-    faint: bool,
+    rate: u32,
+    others: OtherMarks,
     /// Where the annotations drawn in the video have a label.
     labelled: Vec<f64>,
     /// The call in the open tab, with the typical call it is compared with.
@@ -50,22 +51,24 @@ impl ForVideo {
         done: impl Fn(f64),
     ) -> Option<Self> {
         let sound = untrack(|| open_sound(state))?;
-        let band = untrack(|| pulses::band_of(state, Bands::tracked(state), sound.key.rate));
+        let wanted = || state.export.cancel().try_get_untracked() == Some(false);
+        let settings = settings_known(state, &sound, &wanted).await?;
         let id = sound.id();
         let shown = state.call_figures.shown().get_untracked();
-        let faint = state.call_figures.faint().get_untracked();
+        let others = untrack(|| marks_others(state));
         let pieces = crate::measure::pieces::<CallsOfPart>(
             state,
             &sound,
-            &band,
+            &settings,
             (sound.sample(from.max(0.0)), sound.sample(to)),
-            &|| state.export.cancel().try_get_untracked() == Some(false),
+            &wanted,
             &done,
         )
         .await?;
         Some(Self {
             pieces,
-            faint,
+            rate: sound.key.rate,
+            others,
             labelled,
             shown: shown.filter(|s| s.sound == id),
         })
@@ -81,7 +84,8 @@ impl ForVideo {
     ) {
         let marks = CallMarks {
             pieces: &self.pieces,
-            faint: self.faint,
+            rate: self.rate,
+            others: self.others,
             labelled: &self.labelled,
             shown: self.shown.as_deref(),
         };
