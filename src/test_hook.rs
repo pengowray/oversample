@@ -936,6 +936,13 @@ fn install_streaming_hooks(state: AppState, window: &web_sys::Window) {
     put("__oversample_set_undo_time", cb.as_ref());
     cb.forget();
 
+    // How long the mic stays open when nothing uses it, from its next use on.
+    let cb = Closure::wrap(Box::new(move |ms: f64| {
+        crate::audio::microphone::set_keep_open_time(ms as i32);
+    }) as Box<dyn Fn(f64)>);
+    put("__oversample_set_keep_open_time", cb.as_ref());
+    cb.forget();
+
     // Sizes from which a recording is long, of its pieces, and what the live buffers
     // keep, so that a test's recording can be short.
     let cb = Closure::wrap(Box::new(move |memory_max: f64, piece: f64, frames: f64| {

@@ -13,6 +13,7 @@ mod recording;
 mod service;
 mod starts;
 mod steps;
+mod unused;
 
 pub use info::{check_usb_status, ensure_usb_permission, query_mic_info, usb_mic_chosen};
 pub use plugged::{handle_mic_disconnected, handle_usb_hotplug, handle_usb_stream_error};
@@ -25,6 +26,7 @@ pub(crate) use starts::{
     is_starting, is_starting_untracked, shows_starting, start_under_way, start_waits_for_save,
 };
 pub(crate) use steps::{after_choice, stop_recording_and_listen};
+pub(crate) use unused::set_keep_open_time;
 
 use crate::audio::live_recording::{
     cleanup_listen_file, convert_listen_to_armed, is_reusable_live_doc,
@@ -215,11 +217,12 @@ async fn do_start_listening(state: &AppState, backend: MicBackend, why: Why) {
     start_foreground_service(state, "listening").await;
 }
 
-/// Stop listening. Leaves the live file in place as an empty "armed" doc
-/// (mic stays open) so the user can adjust HFR / band and press Monitor or
-/// Record again without re-acquiring the mic or creating a new entry.
+/// Stop listening. Leaves the live file in place as an empty "armed" doc, so the user can
+/// adjust HFR / band and press Monitor or Record again without creating a new entry. The
+/// mic stays open for a few seconds ([`unused`]), so that this next start is quick.
 async fn do_stop_listening(state: &AppState, backend: MicBackend) {
     crate::live_state::set_hearing(state, false);
+    unused::close_soon(state);
     // Stop scheduled playback immediately so Stop is instant (no backlog tail).
     crate::audio::mic_backend::stop_het_playback();
     // A stopped recording's entry can still show the picture.
@@ -233,8 +236,6 @@ async fn do_stop_listening(state: &AppState, backend: MicBackend) {
     }
     backend.set_listening(state, false).await;
     stop_foreground_service(state).await;
-    // Intentionally not calling backend.maybe_close — keep the mic warm
-    // for the armed doc.
 }
 
 /// Turn live listening on in the app's state: the one place that turns live

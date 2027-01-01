@@ -6,6 +6,7 @@
 //! [`Start::wait`] or [`Start::turn`], which then ask whether it still goes on. The steps
 //! of the starts are in `steps.rs`, and a test below checks each wait in that file.
 
+use super::unused;
 use crate::audio::mic_backend::{self, Turn};
 use crate::state::store_fields::*;
 use crate::state::{AppState, MicPendingAction, MicStrategy};
@@ -41,7 +42,7 @@ pub struct StartOf {
 pub(super) enum EndedBy {
     /// The user plays a recording. Ends only a Monitor that starts by itself.
     PlayPressed,
-    /// The user turned Monitor off. The mic stays open.
+    /// The user turned Monitor off. The mic closes a few seconds later ([`unused`]).
     MonitorOff,
     /// The user cancelled the recording alone, because Monitor is on or starting.
     RecordCancelled,
@@ -189,8 +190,15 @@ impl Start {
 
 impl Drop for Start {
     fn drop(&mut self) {
+        let ended_by = self.ended_by();
         let starts = self.state.mic.starts_under_way();
         starts.update(|starts| starts.retain(|start| start.number != self.number));
+        // It can have opened the mic and then been cancelled, or failed to record. After a
+        // stop, the mic that is open now belongs to a later start.
+        let stopped = matches!(ended_by, Some(EndedBy::MicStopped | EndedBy::AllCancelled));
+        if self.action != MicPendingAction::Arm && !stopped {
+            unused::close_soon(&self.state);
+        }
     }
 }
 

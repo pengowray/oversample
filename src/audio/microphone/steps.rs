@@ -8,8 +8,8 @@ use super::recording::{do_stop_recording, recording_origin};
 use super::service::start_foreground_service;
 use super::starts::{is_starting_untracked, EndedBy, Start};
 use super::{
-    do_start_listening, listen_to_recording, location, resolve_active_backend, warn_if_te_for_live,
-    Why,
+    do_start_listening, listen_to_recording, location, resolve_active_backend, unused,
+    warn_if_te_for_live, Why,
 };
 use crate::audio::live_recording::{
     cleanup_listen_file, convert_listen_to_armed, convert_listen_to_recording,
@@ -390,6 +390,7 @@ async fn arm(state: &AppState, start: Start) {
     if state.sound_in_untracked() || is_starting_untracked(state, MicPendingAction::Record) {
         return;
     }
+    unused::cancel_close();
     // An earlier press that took longer than `NEW_LIVE_LIMIT_MS` has made the file.
     if open_empty_live_doc(state) {
         return;

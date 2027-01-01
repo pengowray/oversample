@@ -32,8 +32,9 @@ pub(super) fn ready_mic(state: &AppState) -> Option<MicBackend> {
 }
 
 /// The channels, "Max sample rate" or "Max bit depth" have changed since `backend` was
-/// opened. The mic stays open between listening sessions, so the change takes effect at the
-/// next start. False while the mic is in use.
+/// opened. The mic stays open for a few seconds after Monitor, and after "New live
+/// recording", so a change can come while it is open. It takes effect at the next start.
+/// False while the mic is in use.
 pub(super) fn format_changed(state: &AppState, backend: MicBackend) -> bool {
     backend.format_changed(state)
         && !state.hearing_live_untracked()
