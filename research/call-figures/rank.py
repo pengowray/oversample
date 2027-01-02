@@ -67,7 +67,7 @@ def compare(figures, species, in_noise=False, drawn=True):
     return best
 
 
-SPECIES = {s["id"]: s for s in score.BOOK.values()}
+SPECIES = {s["id"]: s for s in score.SKETCHES}
 REGIONS = json.load(open(score.ROOT / "src/data/bat_book.json"))["regions"]
 
 

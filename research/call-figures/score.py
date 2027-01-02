@@ -17,7 +17,9 @@ ROOT = HERE.parents[1]
 MAIN = pathlib.Path(subprocess.run(["git", "worktree", "list", "--porcelain"], cwd=ROOT, capture_output=True, text=True).stdout.split("\n")[0].split(" ", 1)[1])
 SOUNDS = pathlib.Path(os.environ.get("BAT_DEMO_SOUNDS_DIR", MAIN.parent / "batchi-extras/bat-demo-sounds")) / "sounds"
 TOOL = ROOT / "target/release/examples/call_figures"
-BOOK = {s["scientific_name"]: s for s in json.load(open(ROOT / "src/data/call_sketches.json"))}
+SKETCHES = json.load(open(ROOT / "src/data/call_sketches.json"))
+# Two species have a second entry for one region ("eptesicus_nilssonii_jp"): the first is used.
+BOOK = {s["scientific_name"]: s for s in reversed(SKETCHES)}
 CACHE = pathlib.Path(tempfile.gettempdir()) / "call-figures.json"
 FIGURES = [("length", "duration_ms"), ("peak", "peak_khz"), ("start", "start_khz"), ("end", "end_khz"), ("flattest", "characteristic_khz")]
 
