@@ -89,7 +89,13 @@ impl SettingsPlace {
                 crate::detection_method::pick(state, DetectionMethod::Inbuilt);
                 SettingsPlace::Tab(RightSidebarTab::CallDetection).open(state);
             }
-            SettingsPlace::Menu(panel) => state.panels.layer_panel_open().set(Some(panel)),
+            SettingsPlace::Menu(panel) => {
+                // On a phone the sidebar would cover the menu.
+                if state.status.is_mobile().get_untracked() {
+                    state.panels.right_collapsed().set(true);
+                }
+                state.panels.layer_panel_open().set(Some(panel));
+            }
         }
     }
 }

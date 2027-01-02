@@ -452,6 +452,16 @@ test.describe("Bat book on a desktop", () => {
 test.describe("Bat book on a phone", () => {
   test.use({ viewport: { width: 375, height: 812 }, hasTouch: true, isMobile: true });
 
+  test("Choose species in the sidebar opens the menu in front of it", async ({ page }) => {
+    await openGreaterMyotis(page);
+    await page.locator("button.toolbar-sidebar-tab-right").tap();
+    await page.locator(".right-sidebar .sidebar-tab-dropdown").tap();
+    await page.locator(".sidebar-tab-option", { hasText: /^Bat book$/ }).tap();
+    await page.getByRole("button", { name: "Choose species" }).first().tap();
+    await page.locator(".bb-row", { hasText: "Greater Mouse-eared Bat" }).first().tap({ timeout: 5_000 });
+    await expect(page.locator(".species-float")).toBeVisible();
+  });
+
   test("the drawn calls float over the spectrogram and can be dragged sideways", async ({
     page,
   }) => {
