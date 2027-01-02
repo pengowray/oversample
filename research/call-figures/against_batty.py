@@ -16,6 +16,9 @@ are in battybirdnet_test_set.md there: the mean over species counts, both get th
 list of species, ranks are compared and not confidences, species that the model's own
 labels join also count as groups, and a recording in which our detector finds no call is a
 miss. Nothing may be tuned on this set.
+chosen_sweden.csv there has a second set: 157 recordings by 37 people, with its rules in
+choose_sweden.py. It was downloaded to test the joined list, which was added after the
+first results: it was not better than BattyBirdNET alone.
 """
 import collections, csv, json, pathlib, random, sys
 
@@ -97,6 +100,7 @@ for grouped in (False, True):
     print("  difference    ", "  ".join(f"first {k}: {interval(a, k, b)}" for k in (1, 3, 5)))
     r = {f: rank(joined(f), truth[f], grouped) for f in files}
     print("  both joined   ", "  ".join(f"first {k}: {mean_over_species(r, k):3.0f} ({interval(r, k)})" for k in (1, 3, 5)))
+    print("  joined - Batty", "  ".join(f"first {k}: {interval(r, k, b)}" for k in (1, 3, 5)))
     for k in (1, 5):
         n = collections.Counter((a[f] <= k, b[f] <= k) for f in files)
         print(f"  first {k}: both {n[True, True]}, only the Calls tab {n[True, False]}, only BattyBirdNET {n[False, True]}, neither {n[False, False]}")
