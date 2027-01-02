@@ -1,0 +1,177 @@
+/* The dialog "Recordings in Google Drive" (src/components/drive_recordings.rs).
+   Its Open button is the Recordings library's Load button (.find-rec-load). */
+
+.modal-dialog.drive-recordings-dialog {
+    width: min(94vw, 600px);
+}
+.modal-body.drive-recordings {
+    padding: 8px 0;
+}
+
+.drive-recordings button {
+    font-family: inherit;
+}
+.drive-recordings-account {
+    display: flex;
+    padding: 0 16px 8px;
+    font-size: 12px;
+    line-height: 16px;
+    color: #a0a0a0;
+    white-space: pre;
+}
+.drive-recordings-email {
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+/* The rows of an upload and of a recording start at the same edge. */
+.drive-recordings .recording-uploads {
+    padding-bottom: 8px;
+    margin-bottom: 8px;
+    border-bottom: 1px solid #333;
+}
+.drive-recordings .recording-upload,
+.drive-recordings .recording-uploads-all {
+    padding-left: 16px;
+}
+.drive-recordings .recording-uploads-all {
+    margin-left: 16px;
+    padding-left: 8px;
+}
+
+.drive-recordings-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+}
+.drive-recording {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas:
+        "name name buttons"
+        "facts link buttons"
+        "error error buttons";
+    align-items: center;
+    column-gap: 12px;
+    padding: 6px 16px;
+}
+.drive-recording:hover {
+    background: #252538;
+}
+.drive-recording-name {
+    grid-area: name;
+    font-size: 13px;
+    color: #e0e0e0;
+    overflow-wrap: anywhere;
+}
+.drive-recording-facts {
+    grid-area: facts;
+    font-size: 12px;
+    line-height: 20px;
+    color: #a0a0a0;
+    font-variant-numeric: tabular-nums;
+}
+.drive-recording-link {
+    grid-area: link;
+    justify-self: start;
+    font-size: 12px;
+    line-height: 24px;
+    color: #6ea8fe;
+    white-space: nowrap;
+    text-decoration: none;
+}
+.drive-recording-link:hover {
+    text-decoration: underline;
+}
+.drive-recording-error {
+    grid-area: error;
+    font-size: 12px;
+    color: #e8a0a0;
+}
+.drive-recording-buttons {
+    grid-area: buttons;
+    display: flex;
+    gap: 8px;
+}
+.drive-recording-buttons .xc-btn,
+.drive-recordings-problem .xc-btn {
+    min-height: 28px;
+}
+/* "Opening…" fits, so the button keeps its size. */
+.drive-recording-buttons .find-rec-load {
+    min-width: 72px;
+}
+/* The progress is not something to press. */
+.drive-recording-buttons .find-rec-load.busy,
+.drive-recording-buttons .find-rec-load.busy:hover {
+    background: transparent;
+    border-color: transparent;
+}
+
+.drive-recordings-more {
+    display: block;
+    margin: 8px 16px;
+    min-height: 28px;
+}
+.drive-recordings-loading,
+.drive-recordings-problem,
+.drive-recordings-none {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 12px 16px;
+    font-size: 13px;
+    color: #ccc;
+}
+/* As large as the other texts in place of the list. */
+.drive-recordings .drive-note {
+    font-size: 13px;
+    color: #ccc;
+}
+/* Signing in is the only thing to do then. */
+.drive-recordings .setting-row > .drive-button:first-child:not(:disabled) {
+    min-height: 32px;
+    padding: 0 14px;
+    background: #2b3a6a;
+    border-color: #3d4f8a;
+    color: #e6ecff;
+}
+.drive-recordings .setting-row > .drive-button:first-child:not(:disabled):hover {
+    background: #354a85;
+    border-color: #4a5fa0;
+}
+.drive-recordings-none {
+    display: block;
+}
+.drive-recordings-none p {
+    margin: 0 0 6px;
+}
+.drive-recordings-none p + p {
+    font-size: 12px;
+    color: #a0a0a0;
+}
+
+@media (pointer: coarse), (max-width: 640px) {
+    .drive-recording-buttons .xc-btn,
+    .drive-recordings-problem .xc-btn,
+    .drive-recordings-more,
+    .drive-recordings .drive-button {
+        min-height: 36px;
+        padding: 0 12px;
+    }
+    .drive-recording-link {
+        line-height: 36px;
+    }
+}
+/* The buttons have a line of their own, so a row keeps its height when Cancel
+   appears. */
+@media (max-width: 640px) {
+    .drive-recording {
+        grid-template-columns: minmax(0, 1fr) auto;
+        grid-template-areas:
+            "name name"
+            "facts facts"
+            "error error"
+            "link buttons";
+    }
+}

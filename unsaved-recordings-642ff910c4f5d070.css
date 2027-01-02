@@ -1,0 +1,56 @@
+/* "N recordings kept in this browser", over the file list
+   (src/components/unsaved_recordings.rs). A box of its own: these are not open files. */
+.unsaved-list {
+    margin: 8px 8px 10px;
+    padding: 8px 10px;
+    background: #222;
+    border: 1px solid #444;
+    border-radius: 4px;
+    font-size: 12px;
+    color: #bbb;
+}
+.unsaved-list-title {
+    color: #ddd;
+    font-weight: 500;
+}
+.unsaved-row {
+    padding: 8px 0;
+    border-bottom: 1px solid #383838;
+}
+.unsaved-row:last-child {
+    padding-bottom: 0;
+    border-bottom: none;
+}
+.unsaved-row-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: #ccc;
+}
+.unsaved-row-note {
+    font-size: 11px;
+    color: #999;
+}
+.unsaved-row-buttons,
+.unsaved-list-all {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    margin-top: 6px;
+}
+.unsaved-list-more {
+    width: 100%;
+    margin-top: 6px;
+}
+/* The three buttons of a row fit on one line in a sidebar of 220 px. */
+.unsaved-list .setting-btn {
+    min-height: 24px;
+    padding: 2px 6px;
+    font-size: 11px;
+    white-space: nowrap;
+}
+.app.mobile .unsaved-list .setting-btn {
+    min-height: 36px;
+    padding: 2px 14px;
+    font-size: 13px;
+}

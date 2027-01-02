@@ -1,0 +1,366 @@
+/* The Calls tab (components/file_sidebar/call_figures_panel.rs).
+   Its tables are the Voice tab's and its list is the Calls tab's. */
+
+.cf-heading {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 16px 2px;
+}
+.cf-count {
+    font-size: 14px;
+    font-weight: 600;
+    color: #eee;
+}
+.cf-echoes {
+    font-size: 11px;
+    color: #aaa;
+}
+.cf-steps {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 2px;
+    padding: 0 8px;
+    font-size: 11px;
+    color: #aaa;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+.cf-step {
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    background: none;
+    border: none;
+    border-radius: 3px;
+    color: #ccc;
+    font: inherit;
+    font-size: 16px;
+    line-height: 1;
+    cursor: pointer;
+}
+.cf-step:hover:not(.disabled) {
+    background: #2a2a2a;
+}
+.cf-step.disabled {
+    color: #555;
+    cursor: default;
+}
+.cf-panel .voice-message {
+    padding: 4px 16px 2px;
+}
+.cf-note {
+    padding: 2px 16px 4px;
+}
+
+/* Text in line with the method's field above. */
+.cf-panel .voice-table {
+    width: calc(100% - 26px);
+    margin: 0 13px;
+    font-size: 11px;
+}
+.cf-medians th[scope="row"] {
+    width: auto;
+}
+.cf-medians .voice-num {
+    padding-left: 6px;
+}
+/* A long range wraps, or the table would be wider than the sidebar. */
+.cf-medians td.cf-all {
+    white-space: normal;
+}
+/* A name wraps after its first word. */
+.cf-first {
+    white-space: nowrap;
+}
+/* A row whose figure is shown on the spectrogram while the pointer is on it, in
+   the colour it has there (POINTED_COLOR in canvas/call_marks.rs). */
+.voice-table .cf-hover:hover > *,
+.voice-table .cf-hover:focus-within:has(:focus-visible) > * {
+    background: #1e1e1e;
+}
+.voice-table .cf-hover:hover > .voice-num:last-child:not(.cf-all),
+.voice-table .cf-hover:hover > .cf-median {
+    color: #ffe14d;
+}
+/* With a column for each group of calls, each figure is shown for its group,
+   and the row's name for all calls. */
+.voice-table .cf-hover-cell:hover,
+.voice-table .cf-hover-cell:has(:focus-visible) {
+    background: #1e1e1e;
+}
+.voice-table td.cf-hover-cell:hover,
+.voice-table .cf-hover-cell:hover .cf-group {
+    color: #ffe14d;
+}
+.cf-medians:has(.cf-groups) tbody > tr > * {
+    vertical-align: top;
+}
+/* Narrow enough for 2 groups in the sidebar's least width. */
+.cf-medians:has(.cf-groups) td.voice-num {
+    padding-left: 4px;
+    white-space: normal;
+}
+.cf-medians:has(.cf-groups) th[scope="row"] {
+    padding-right: 0;
+}
+.voice-table .cf-groups > * {
+    vertical-align: bottom;
+}
+.voice-table .cf-groups > td {
+    font-size: 10px;
+    color: #999;
+}
+.cf-group,
+.cf-group-count {
+    display: block;
+}
+.cf-group {
+    font-size: 12px;
+    font-weight: 600;
+    color: #eee;
+}
+/* The mark that this row's point has on the spectrogram. */
+.cf-point {
+    width: 9px;
+    height: 9px;
+    margin-right: 3px;
+    vertical-align: -1px;
+    fill: #fff;
+}
+.voice-table .cf-all {
+    color: #bbb;
+}
+.cf-range {
+    display: block;
+    font-size: 10px;
+    color: #999;
+}
+/* The colour of the species' dashed line on the spectrogram. */
+.voice-table td.cf-book {
+    color: var(--cf-typical);
+}
+.cf-section {
+    margin-top: 12px;
+}
+.cf-section-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 0 16px 2px;
+    font-size: 11px;
+    color: #aaa;
+}
+.cf-link {
+    min-height: 24px;
+    padding: 0;
+    background: none;
+    border: none;
+    color: #8cf;
+    font: inherit;
+    font-size: 11px;
+    text-align: right;
+    cursor: pointer;
+}
+.cf-link:hover {
+    text-decoration: underline;
+}
+.cf-link.cf-more {
+    padding: 0 16px;
+    text-align: left;
+}
+/* The species of another bat, in the colour of its name on the spectrogram.
+   The name has a line of its own: the sidebar is too narrow for one line. */
+.cf-other-bat {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 4px 10px 8px 16px;
+    line-height: 18px;
+    font-size: 11px;
+    color: #aaa;
+}
+.cf-other-bat .cf-step {
+    flex: none;
+}
+.cf-other-name {
+    display: block;
+    color: var(--cf-typical);
+}
+.cf-section-name {
+    font-size: 12px;
+    font-weight: 600;
+    color: #ddd;
+}
+.cf-order {
+    align-items: flex-end;
+    padding-bottom: 4px;
+}
+/* A name in the heading's text. */
+.cf-link.cf-region {
+    display: inline;
+    min-height: 0;
+    text-align: left;
+}
+/* "3 of 4", under "Figures in range". */
+.cf-fitting {
+    flex: none;
+    width: 46px;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}
+.cf-species {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    width: 100%;
+    min-height: 24px;
+    padding: 4px 16px;
+    background: none;
+    border: none;
+    color: #ccc;
+    font: inherit;
+    font-size: 11px;
+    text-align: left;
+    cursor: pointer;
+}
+.cf-species:hover {
+    background: #222;
+}
+/* Far from the species' usual calls. */
+.cf-species.cf-weak {
+    color: #999;
+}
+.cf-species.selected {
+    background: #14303a;
+    color: #fff;
+}
+.cf-species-name {
+    flex: 1;
+    min-width: 0;
+}
+/* The one whose typical call is over the open call, in the colour it has there. */
+.cf-species.cf-in-picture .cf-species-name {
+    color: var(--cf-typical);
+}
+.cf-place {
+    flex: none;
+    width: 16px;
+    text-align: right;
+    color: #999;
+    font-variant-numeric: tabular-nums;
+}
+.cf-known {
+    display: block;
+    color: #999;
+}
+.cf-phase {
+    color: #999;
+}
+.cf-species.selected :is(.cf-known, .cf-place) {
+    color: #bbb;
+}
+.voice-table.cf-compare {
+    margin-top: 0;
+    margin-bottom: 6px;
+}
+/* In the Bat book tab, whose text has less room. */
+.species-text .cf-compare {
+    width: 100%;
+    margin: 0;
+    font-size: 11px;
+}
+.cf-compare th[scope="row"] {
+    width: auto;
+    white-space: nowrap;
+}
+/* "Characteristic, kHz" leaves no room for the figures on one line. */
+.cf-compare th.cf-long {
+    white-space: normal;
+}
+.cf-compare td.voice-num + td.voice-num,
+.cf-compare th.voice-num + th.voice-num {
+    padding-left: 6px;
+}
+.cf-compare .cf-outside {
+    color: #fc6;
+}
+.cf-compare .cf-outside .cf-range {
+    color: inherit;
+}
+.cf-others {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 2px 16px;
+    font-size: 11px;
+    color: #999;
+}
+.cf-section-head .cf-link {
+    flex: none;
+}
+
+.cf-calls {
+    margin-top: 10px;
+    padding-top: 4px;
+    border-top: 1px solid #2a2a2a;
+}
+/* The header would stick over the rows: the list has no scroll box. */
+.cf-list th {
+    position: static;
+}
+/* The figures of the open call, under its row and in the same colour. */
+.detection-table.cf-list .cf-open td {
+    color: #ccc;
+    white-space: normal;
+}
+.detection-table.cf-list .cf-open > td {
+    padding: 2px 8px 6px 32px;
+    background: #211b12;
+}
+.cf-open .voice-table {
+    width: 100%;
+    margin: 0;
+}
+.cf-open .voice-table th {
+    position: static;
+    background: none;
+    padding-left: 0;
+}
+.detection-table.cf-list .cf-open .voice-table td {
+    padding: 3px 0;
+    white-space: nowrap;
+}
+.cf-open .cf-note {
+    padding: 2px 0;
+}
+.cf-meaning {
+    padding: 2px 0;
+}
+
+/* Echoes, and sounds that are no bat calls. */
+.cf-list .cf-quiet:not(.selected) td {
+    color: #8f8f8f;
+}
+.cf-list td.detection-col-num {
+    padding-right: 6px;
+}
+.cf-actions {
+    flex-wrap: wrap;
+    justify-content: flex-start;
+    gap: 6px;
+    padding: 8px 16px;
+}
+.cf-actions .analysis-full-btn {
+    min-height: 24px;
+    padding: 4px 6px;
+    align-items: center;
+}
+/* What needs more than one call, under the figures of the open call. */
+.cf-together .voice-subhead > * {
+    padding-top: 8px;
+}

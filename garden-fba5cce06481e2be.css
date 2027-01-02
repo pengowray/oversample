@@ -1,0 +1,513 @@
+/* The Garden box: src/components/pip/garden.rs, js/garden/. And how a
+   picture-in-picture box fills the window or the screen:
+   src/components/pip/large.rs. */
+
+.pip-garden,
+.pip-garden-host {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    border-radius: 0 0 5px 5px;
+}
+.pip-body:has(> .pip-garden) {
+    position: relative;
+    container-type: size;
+}
+.pip-garden-host.blank {
+    visibility: hidden;
+}
+.pip-garden-host canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+    cursor: grab;
+    touch-action: none;
+}
+.pip-garden-host canvas:active {
+    cursor: grabbing;
+}
+/* A finger scrolls the phone's strip, as on the other boxes. */
+.pip-layer.strip .pip-box:not(.large) .pip-garden-host canvas {
+    touch-action: pan-x;
+}
+
+/* The names of the sources, under their plants. */
+.garden-names {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    pointer-events: none;
+}
+.pip-garden.no-labels .garden-names {
+    visibility: hidden;
+}
+/* The pointer is on this plant. */
+.garden-name.pointed {
+    visibility: visible;
+}
+.garden-name {
+    position: absolute;
+    left: 0;
+    top: 0;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    white-space: nowrap;
+    font-size: 12px;
+    font-weight: 600;
+    padding: 1px 6px;
+    border-radius: 8px;
+    /* Soft, so that a vine or a ring behind it doesn't cross the letters. */
+    background: rgba(8, 9, 14, 0.55);
+    box-shadow: 0 0 6px 2px rgba(8, 9, 14, 0.55);
+    text-shadow: 0 0 3px #000;
+    opacity: 0;
+}
+.garden-name svg {
+    flex: none;
+    width: 14px;
+    height: 14px;
+}
+.pip-box.large .garden-name {
+    gap: 6px;
+    font-size: 15px;
+}
+.pip-box.large .garden-name svg {
+    width: 18px;
+    height: 18px;
+}
+
+/* The debug view (js/garden/debug.js), beside a large picture. The rows get lower in a
+   low window, down to the height of their text. */
+.pip-box.large {
+    --debug-wide: clamp(372px, 30vw, 480px);
+}
+.pip-garden:has(> .garden-debug) > .pip-garden-host {
+    right: var(--debug-wide);
+}
+.garden-debug {
+    --row: clamp(13px, calc((100vh - 268px) / 51.5), 21px);
+    position: absolute;
+    inset: 0 0 0 auto;
+    box-sizing: border-box;
+    width: var(--debug-wide);
+    padding: 38px 12px 12px;
+    overflow: hidden auto;
+    background: #111215;
+    color: #9a9da3;
+    font-size: 12px;
+    line-height: var(--row);
+}
+.garden-debug canvas {
+    position: absolute;
+    top: 0;
+    pointer-events: none;
+}
+.garden-debug h3 {
+    display: flex;
+    gap: 10px;
+    margin: 6px 0 1px;
+    color: #d5d7db;
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 18px;
+}
+.garden-debug h3 :is(span, em) {
+    color: #b5b8bd;
+    font-style: normal;
+    font-weight: 400;
+}
+.garden-debug h3 > :nth-child(1) {
+    margin-left: auto;
+}
+.garden-debug h3 span::before {
+    content: "";
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    margin-right: 4px;
+    border-radius: 2px;
+    background: var(--dye);
+}
+.garden-debug-row,
+.garden-debug-axis {
+    display: grid;
+    grid-template-columns: 132px minmax(0, 1fr) 84px;
+    gap: 8px;
+    height: var(--row);
+}
+.garden-debug-axis {
+    grid-template-columns: 132px minmax(0, 1fr) auto 84px;
+    line-height: 16px;
+    height: 16px;
+}
+.garden-debug-row.tall {
+    height: calc(2.5 * var(--row));
+}
+/* Two in a line. */
+.garden-debug-row.half {
+    display: inline-grid;
+    grid-template-columns: 122px minmax(0, 1fr) 32px;
+    width: calc(50% - 6px);
+    vertical-align: top;
+}
+.garden-debug-row.half:nth-child(even) {
+    margin-left: 12px;
+}
+.garden-debug-row > * {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+.garden-debug-row b {
+    font-weight: 400;
+}
+.garden-debug-row i {
+    margin: 1px 0;
+}
+.garden-debug-row svg {
+    width: 13px;
+    height: 13px;
+    margin-right: 6px;
+    vertical-align: -2px;
+    color: var(--dye);
+    opacity: 0.55;
+}
+.garden-debug-row.on b,
+.garden-debug-row.on span {
+    color: #fff;
+}
+.garden-debug-row.on svg {
+    opacity: 1;
+}
+.garden-height {
+    position: absolute;
+    left: 0;
+    top: 0;
+    padding: 0 4px;
+    border-radius: 3px;
+    background: rgba(8, 9, 14, 0.6);
+    color: #fff;
+    font-size: 11px;
+    line-height: 16px;
+}
+.pip-box.large:has(.garden-debug) .pip-play-bar {
+    left: calc(50% - var(--debug-wide) / 2);
+    width: min(720px, calc(100% - var(--debug-wide) - 24px));
+}
+.pip-box.large:has(.garden-debug) .pip-play-bar.live {
+    width: auto;
+}
+.pip-box.large:has(.garden-debug) .pip-offer {
+    right: var(--debug-wide);
+}
+@media (max-width: 800px) {
+    .pip-garden:has(> .garden-debug) > .pip-garden-host {
+        right: 0;
+        bottom: 50%;
+    }
+    .garden-debug {
+        inset: 50% 0 0;
+        width: auto;
+        padding-top: 6px;
+        padding-bottom: 60px;
+    }
+    .pip-box.large:has(.garden-debug) .pip-play-bar {
+        left: 50%;
+        width: calc(100% - 24px);
+    }
+    .pip-box.large:has(.garden-debug) .pip-offer {
+        right: 0;
+    }
+}
+
+/* The download of BirdNET for a box that has a picture without it (Garden, Line drawing),
+   over the lower edge of the picture. */
+.pip-offer {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 10px;
+    padding: 6px 10px;
+    background: rgba(12, 12, 12, 0.82);
+    color: #ccc;
+}
+.pip-offer .psd-btn {
+    padding: 3px 9px;
+    font-family: inherit;
+    color: #eee;
+}
+/* In a low box the button alone, or the strip covers the plant. */
+@container (max-height: 200px) {
+    .pip-offer:has(.psd-btn) {
+        padding: 4px 8px;
+        font-size: 0;
+    }
+    .pip-offer .psd-btn {
+        font-size: 11px;
+    }
+}
+.pip-box.large .pip-offer {
+    bottom: 48px;
+    justify-content: center;
+    font-size: 13px;
+}
+/* The Line drawing goes down to the lower edge, so it gets smaller instead of being covered.
+   The button alone in a narrow box. */
+.pip-box[data-pip="drawing"] .pip-offer {
+    position: static;
+    flex: none;
+    padding: 2px 0;
+    background: none;
+}
+@container (max-width: 420px) {
+    .pip-box[data-pip="drawing"] .pip-offer:has(.psd-btn) {
+        font-size: 0;
+        gap: 0;
+    }
+    .pip-box[data-pip="drawing"] .pip-offer .psd-btn {
+        font-size: 11px;
+    }
+}
+/* Beside the text where the longest one has room for its two lines, for a higher drawing. */
+@container (min-width: 362px) {
+    .pip-box[data-pip="drawing"]:not(.large) .pip-body:has(> .pip-offer .psd-btn) {
+        position: relative;
+    }
+    .pip-box[data-pip="drawing"]:not(.large) .pip-offer:has(.psd-btn) {
+        position: absolute;
+        z-index: 1;
+        inset: auto 8px 5px auto;
+        font-size: 0;
+        gap: 0;
+    }
+    .pip-box[data-pip="drawing"]:not(.large) .pip-offer .psd-btn {
+        font-size: 11px;
+    }
+    .pip-box[data-pip="drawing"]:not(.large) .pip-offer:has(.psd-btn) ~ .pip-text {
+        padding-right: 200px;
+    }
+    .pip-box[data-pip="drawing"]:not(.large, .compact) .pip-offer:has(.psd-btn) ~ .pip-text {
+        height: 32px;
+        justify-content: flex-start;
+    }
+}
+/* A phone's strip with several boxes. */
+@container (max-width: 205px) {
+    .pip-box[data-pip] .pip-offer .psd-btn {
+        padding: 3px 5px;
+        font-size: 10px;
+        white-space: nowrap;
+    }
+    .pip-offer .model-version {
+        display: none;
+    }
+}
+
+/* ── Size of the box ─────────────────────────────────────────────────── */
+.pip-size {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 22px;
+    height: 20px;
+    padding: 0;
+    border: 0;
+    border-radius: 3px;
+    background: none;
+    color: #aaa;
+    font-size: 13px;
+    cursor: pointer;
+}
+.pip-size:hover {
+    background: #2a2a2a;
+    color: #fff;
+}
+.garden-show {
+    flex: none;
+}
+.garden-show-menu {
+    width: min(260px, calc(100vw - 16px));
+}
+/* `popup.rs` makes it a popover over a large box: without the browser's own place for one. */
+.layer-panel[popover] {
+    right: auto;
+    bottom: auto;
+    margin: 0;
+    color: inherit;
+}
+.pip-size:focus-visible,
+.pip-play:focus-visible,
+.pip-play-slider:focus-visible {
+    outline: 2px solid #8ab4f8;
+    outline-offset: 1px;
+}
+.pip-box.large {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    max-width: none;
+    max-height: none;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+    font-size: 13px;
+}
+.pip-box.large .pip-garden,
+.pip-box.large .pip-garden-host {
+    border-radius: 0;
+}
+.pip-box.large .pip-corner {
+    display: none;
+}
+.pip-box.large .pip-head {
+    height: 32px;
+    padding: 0 6px 0 12px;
+    cursor: default;
+}
+.pip-box.large .pip-size {
+    width: 30px;
+    height: 26px;
+    font-size: 15px;
+}
+.pip-box.large .pip-head .pip-toggle {
+    height: 26px;
+}
+.pip-play-bar {
+    position: absolute;
+    left: 50%;
+    bottom: 10px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    box-sizing: border-box;
+    width: min(720px, calc(100% - 24px));
+    height: 38px;
+    padding: 0 14px 0 6px;
+    transform: translateX(-50%);
+    border-radius: 6px;
+    background: rgba(12, 12, 12, 0.72);
+}
+.pip-play-bar.live {
+    width: auto;
+    padding-left: 5px;
+    color: #ccc;
+}
+.pip-play {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 32px;
+    height: 30px;
+    padding: 0;
+    border: 0;
+    border-radius: 4px;
+    background: none;
+    color: #eee;
+    font-size: 17px;
+    cursor: pointer;
+}
+/* Without the outline the white square looks like a sign for the state, not a button. */
+.pip-play-bar.live .pip-play {
+    height: 28px;
+    border: 1px solid #888;
+}
+.pip-play:hover {
+    background: rgba(255, 255, 255, 0.14);
+}
+.pip-play-time {
+    flex: none;
+    min-width: 34px;
+    text-align: center;
+    color: #ccc;
+}
+.pip-play-slider {
+    height: 24px;
+    flex: 1 1 0;
+    min-width: 0;
+    accent-color: #9cc4a0;
+    cursor: pointer;
+}
+
+/* Charts, lists and text get their own part of a large box. The bars of the Garden lie over
+   its picture. */
+.pip-box.large:not([data-pip="garden"]) .pip-body {
+    padding: 32px 14px 56px;
+}
+@media (pointer: coarse) {
+    .pip-box.large:not([data-pip="garden"]) .pip-body {
+        padding: calc(44px + env(safe-area-inset-top, 0px)) 10px calc(68px + env(safe-area-inset-bottom, 0px));
+    }
+}
+/* A large box over the picture: the bars go while the sound plays and the
+   pointer is still. */
+.pip-box.large .pip-head {
+    position: absolute;
+    z-index: 1;
+    left: 0;
+    right: 0;
+    top: 0;
+    background: linear-gradient(rgba(8, 8, 8, 0.7), rgba(8, 8, 8, 0));
+}
+.pip-box.large .pip-head,
+.pip-play-bar,
+.pip-box.large .pip-offer {
+    transition: opacity 0.25s;
+}
+.pip-box.bars-hidden,
+.pip-box.bars-hidden .pip-garden-host canvas {
+    cursor: none;
+}
+.pip-box.bars-hidden .pip-head,
+.pip-box.bars-hidden .pip-offer,
+.pip-box.bars-hidden .pip-play-bar {
+    opacity: 0;
+}
+.pip-box.bars-hidden :is(.pip-head, .pip-play-bar):has(:focus-visible) {
+    opacity: 1;
+}
+/* On a touch screen the tap that brings the bars back must not press what is in them. */
+@media (pointer: coarse) {
+    .pip-box.large .pip-head,
+    .pip-box.large .pip-offer,
+    .pip-play-bar {
+        transition: opacity 0.25s 0.15s, visibility 0s 0.15s;
+    }
+    .pip-box.bars-hidden .pip-head,
+    .pip-box.bars-hidden .pip-offer,
+    .pip-box.bars-hidden .pip-play-bar {
+        visibility: hidden;
+        transition: opacity 0.25s, visibility 0s 0.25s;
+    }
+    .pip-box.large .pip-head {
+        top: env(safe-area-inset-top, 0);
+        height: 44px;
+    }
+    .pip-box.large .pip-size {
+        width: 44px;
+        height: 40px;
+    }
+    .pip-play-bar {
+        bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+        height: 48px;
+    }
+    .pip-box.large .pip-offer {
+        bottom: calc(64px + env(safe-area-inset-bottom, 0px));
+    }
+    .pip-box.large .pip-offer .psd-btn {
+        padding: 10px 12px;
+        font-size: 13px;
+    }
+    .pip-play {
+        width: 44px;
+        height: 42px;
+    }
+}
