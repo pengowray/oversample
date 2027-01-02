@@ -360,3 +360,7 @@
     padding: 4px 6px;
     align-items: center;
 }
+/* What needs more than one call, under the figures of the open call. */
+.cf-together .voice-subhead > * {
+    padding-top: 8px;
+}

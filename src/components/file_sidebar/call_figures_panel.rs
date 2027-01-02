@@ -3,11 +3,11 @@
 //! of the calls in the part chosen in the bar above (`crate::region`). The
 //! chosen call's figures are under its row.
 
-use crate::bat_book::call_sketch::{self, Form};
+use crate::bat_book::call_sketch::{self, Form, Range};
 use crate::bat_book::data::get_manifest;
 use crate::bat_book::types::BatBookRegion;
 use crate::call_figures::book::{self, Against, Candidate, Figure, Fit};
-use crate::call_figures::link::{self, Names, OpenCall};
+use crate::call_figures::link::{self, Medians, Names, OpenCall};
 use crate::call_figures::{
     self, csv, index_shown, text, ComparedCall, Listed, Pointed, PointedAt, ShownCall,
 };
@@ -115,6 +115,7 @@ enum MedianOf {
 
 /// Of [`ROWS`], the peak frequency.
 const PEAK_ROW: usize = 1;
+const SWEEP_ROW: usize = 6;
 
 impl MedianAt {
     fn marks(self, calls: &[CallFigures]) -> Option<PointedAt> {
@@ -312,13 +313,7 @@ pub(crate) fn comparison(
     let rows = ROWS.iter().filter_map(|r| {
         let figure = r.figure?;
         let range = figure.range(f.call)?;
-        let typical = range.label()?;
-        // Some species have one value in the book and no range.
-        let typical = match (range.min, range.max) {
-            // As in the medians above it. The word joiners keep it on one line.
-            (Some(_), Some(_)) => typical.replace(" to ", "\u{2060}–\u{2060}"),
-            _ => format!("about {typical}"),
-        };
+        let typical = typical_text(range)?;
         let own = figure.of(call)?;
         let place = f.of(figure, call)?;
         let is_constant = figure == Figure::Peak && f.is_constant();
@@ -368,9 +363,88 @@ pub(crate) fn comparison(
             <tbody>
                 {rows.collect_view()}
             </tbody>
+            {together(state, f, form)}
         </table>
     }
 }
+
+/// "43.6–54.7", or "about 42.6" where the book has one value and no range.
+fn typical_text(range: &Range) -> Option<String> {
+    let text = range.label()?;
+    Some(match (range.min, range.max) {
+        // As in the medians. The word joiners keep it on one line.
+        (Some(_), Some(_)) => text.replace(" to ", "\u{2060}–\u{2060}"),
+        _ => format!("about {text}"),
+    })
+}
+
+/// What needs more than one call to compare: the medians of the calls that are like
+/// the open one, against the species' typical figures. Nothing is called
+/// outside here: an interval is twice as long when a call between is missed.
+fn together(state: AppState, f: &Fit, form: Option<Form<'static>>) -> Option<impl IntoView> {
+    let search = f.species.search();
+    let interval = search.even_interval();
+    let is_one_source = form.is_some_and(|form| form.is_one_source("interval_ms"));
+    // The sweep of a bat that holds one frequency is only at the ends.
+    let rate = f.call.sweep_rate().filter(|_| !f.is_constant());
+    let typical = [
+        interval.and_then(typical_text),
+        rate.map(|rate| format!("about {}", text::rate(rate))),
+        search.duty_cycle().map(text::about_share),
+    ];
+    if typical.iter().all(Option::is_none) {
+        return None;
+    }
+    let found = Memo::new(move |_| {
+        let own = link::open_call(state).map_or(Medians::default(), |open| open.medians);
+        [
+            own.interval_ms.map(text::ms),
+            own.sweep_rate.map(text::rate),
+            own.duty_cycle.map(text::share),
+        ]
+    });
+    let names = [
+        ("Interval, ms", INTERVAL_ABOUT),
+        (ROWS[SWEEP_ROW].name, ROWS[SWEEP_ROW].about),
+        ("Duty cycle", DUTY_ABOUT),
+    ];
+    let rows = typical.into_iter().zip(names).enumerate();
+    let rows = rows.filter_map(|(i, (typical, (name, about)))| {
+        let typical = typical?;
+        Some(view! {
+            <tr title=about>
+                <th scope="row" class:cf-long=i == SWEEP_BELOW>{name}</th>
+                <td class="voice-num cf-book">
+                    {typical}
+                    {(i == 0 && is_one_source).then(|| view! {
+                        <span class="cf-range">"1 source"</span>
+                    })}
+                </td>
+                <td class="voice-num">
+                    {move || found.with(|f| f[i].clone()).unwrap_or_else(|| "–".to_string())}
+                </td>
+            </tr>
+        })
+    });
+    Some(view! {
+        <tbody class="cf-together">
+            <tr class="voice-subhead">
+                <td></td>
+                <th scope="col" class="voice-num">"Typical"</th>
+                <th scope="col" class="voice-num">"Median"</th>
+            </tr>
+            {rows.collect_view()}
+        </tbody>
+    })
+}
+
+/// Place of the sweep in these rows. With "about" beside it, its name needs two lines
+/// in the narrowest sidebar.
+const SWEEP_BELOW: usize = 1;
+
+const INTERVAL_ABOUT: &str = "The time from the start of a call to the start of the next one. \
+    Longer gaps than 0.6 s are left out.";
+const DUTY_ABOUT: &str = "The share of the time that the calls take up.";
 
 /// The calls whose figures are compared with each other, with their places in
 /// `calls`: without echoes and other sounds beside bat calls, and without
@@ -446,6 +520,20 @@ impl<'a> Column<'a> {
         Spread::of(self.calls.iter().filter_map(|c| (ROWS[PEAK_ROW].value)(c)))
             .map_or(0.0, |s| s.median)
     }
+}
+
+/// The medians of the group of calls that the one at `open` is in.
+fn medians_of(calls: &[CallFigures], open: usize) -> Medians {
+    let group = Sequence::of(calls).groups.of.get(open).copied().flatten();
+    let own = group.and_then(|g| Column::all(calls).into_iter().nth(g));
+    own.map_or(Medians::default(), |own| {
+        let rates = own.calls.iter().filter_map(|c| (ROWS[SWEEP_ROW].value)(c));
+        Medians {
+            interval_ms: own.intervals.as_ref().map(|s| s.median),
+            sweep_rate: Spread::of(rates).map(|s| s.median),
+            duty_cycle: own.duty_cycle,
+        }
+    })
 }
 
 /// A median with its usual range.
@@ -840,6 +928,11 @@ pub(super) fn CallFiguresPanel() -> impl IntoView {
                 rate,
                 number: i + 1,
                 call,
+                medians: list.with(|l| {
+                    l.as_ref()
+                        .map(|l| medians_of(&l.calls, i))
+                        .unwrap_or_default()
+                }),
             })
         });
         state.call_figures.open_call().set(open);
@@ -1009,7 +1102,7 @@ pub(super) fn CallFiguresPanel() -> impl IntoView {
         };
         rows.push(MedianRow {
             name: "Interval, ms",
-            about: "The time from the start of a call to the start of the next one. Longer gaps than 0.6 s are left out.",
+            about: INTERVAL_ABOUT,
             cells: columns.iter().map(interval).collect(),
             shows: Some(MedianOf::Intervals),
         });
@@ -1031,10 +1124,10 @@ pub(super) fn CallFiguresPanel() -> impl IntoView {
                     cells: columns.iter().map(each).collect(),
                     shows: None,
                 });
-                let each = |c: &Column| Some(single(format!("{:.0}%", c.duty_cycle? * 100.0)));
+                let each = |c: &Column| Some(single(text::share(c.duty_cycle?)));
                 rows.push(MedianRow {
                     name: "Duty cycle",
-                    about: "The share of the time that the calls take up.",
+                    about: DUTY_ABOUT,
                     cells: columns.iter().map(each).collect(),
                     shows: None,
                 });
@@ -1097,6 +1190,7 @@ pub(super) fn CallFiguresPanel() -> impl IntoView {
             rate,
             number,
             call: call.clone(),
+            medians: Medians::default(),
         });
         // `None`: closes the comparison.
         let compare = Callback::new(move |species: Option<&'static str>| {
@@ -1188,7 +1282,9 @@ pub(super) fn CallFiguresPanel() -> impl IntoView {
         };
 
         // The species that the metadata names, when it has no place in the list.
-        let unlisted = named.get().filter(|id| fits.iter().all(|f| f.species.id != *id));
+        let unlisted = named
+            .get()
+            .filter(|id| fits.iter().all(|f| f.species.id != *id));
         let unlisted = unlisted.map(|id| {
             let sketch = call_sketch::for_species(id);
             match sketch.and_then(|s| book::fit(&call, s)) {

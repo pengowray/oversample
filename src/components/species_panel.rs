@@ -32,13 +32,14 @@ use crate::bat_book::call_sketch::{
 use crate::bat_book::data::get_manifest;
 use crate::bat_book::types::BatBookEntry;
 use crate::call_figures::link::{self, Names};
-use crate::call_figures::{book, Pointed, PointedAt, ShownCall};
+use crate::call_figures::{book, text, Pointed, PointedAt, ShownCall};
 use crate::canvas::call_marks::{Measured, TYPICAL_COLOR};
 use crate::canvas::spectrogram_renderer::{freq_to_y, Colormap};
 use crate::classifier::strips::ordinal;
 use crate::components::file_sidebar::call_figures_panel::{comparison, Point};
 use crate::dsp::call_shape::CallFigures;
 use crate::heard_axis::HeardAxis;
+use crate::overlays::SettingsPlace;
 use crate::state::store_fields::*;
 use crate::state::{AppState, LayerPanel, RightSidebarTab, SpectSize};
 
@@ -304,9 +305,10 @@ fn duration_text(s: f64) -> String {
 }
 
 /// The facts of one form, one line each, in the order a reader compares
-/// them with the recording: frequency, call length, spacing. `spacing_only`:
-/// the others are in a table.
-fn form_facts(form: Form<'static>, spacing_only: bool) -> Vec<String> {
+/// them with the recording: frequency, call length, spacing. `in_table`: those
+/// that the table beside the open call has are left out. `is_constant`: of a bat
+/// that holds one frequency, whose sweeps are only at the ends of a call.
+fn form_facts(form: Form<'static>, in_table: bool, is_constant: bool) -> Vec<String> {
     let one = |field: &str| {
         if form.is_one_source(field) {
             ", 1 source"
@@ -394,8 +396,15 @@ fn form_facts(form: Form<'static>, spacing_only: bool) -> Vec<String> {
             }
         }
     }
-    if spacing_only {
+    if let ([c], false, FormKind::Search) = (kinds.as_slice(), is_constant, form.kind) {
+        let rate = c.sweep_rate().map(text::rate);
+        facts.extend(rate.map(|rate| format!("Sweep about {rate} kHz/ms")));
+    }
+    if in_table {
         facts.clear();
+        if form.even_interval().is_some() {
+            return facts;
+        }
     }
     let iv = form.train.and_then(|t| t.interval_ms.as_ref());
     if form.is_ramp() {
@@ -429,6 +438,8 @@ fn form_facts(form: Form<'static>, spacing_only: bool) -> Vec<String> {
             _ => String::new(),
         };
         facts.push(format!("Call interval {t}{rate}{}", one("interval_ms")));
+        let share = form.duty_cycle().map(text::about_share);
+        facts.extend(share.map(|share| format!("Duty cycle {share}")));
     }
     if let Some(s) = form.length_s() {
         facts.push(format!("Lasts {}{}", duration_text(s), one("length_ms")));
@@ -719,7 +730,8 @@ fn body(
             return Some(view! { <div class="species-muted">{msg}</div> }.into_any());
         };
         let table = figures_beside_call(state, &s, f);
-        let lines = form_facts(f, table.is_some());
+        let is_constant = s.sketch.is_some_and(book::is_constant);
+        let lines = form_facts(f, table.is_some(), is_constant);
         let reason = not_drawn_reason(f);
         // Names the drawing (and which kind of call it is), for a reader
         // who takes it for part of the recording.
@@ -1728,7 +1740,7 @@ pub fn BatBookPanel() -> impl IntoView {
                             class="bat-book-empty-btn"
                             on:click=move |ev: web_sys::MouseEvent| {
                                 ev.stop_propagation();
-                                state.panels.layer_panel_open().set(Some(LayerPanel::BatBook));
+                                SettingsPlace::Menu(LayerPanel::BatBook).open(state);
                             }
                         >"Choose species"</button>
                     </div>

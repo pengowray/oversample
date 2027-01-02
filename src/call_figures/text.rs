@@ -34,6 +34,23 @@ pub fn rate(khz_per_ms: f64) -> String {
     format!("{}{size}", if khz_per_ms < 0.0 { "\u{2212}" } else { "+" })
 }
 
+/// A share of the time: "41%", and "under 1%" for the clicks of a fruit bat.
+pub fn share(share: f64) -> String {
+    match share * 100.0 {
+        percent if percent < 0.5 => "under 1%".to_string(),
+        percent => format!("{percent:.0}%"),
+    }
+}
+
+/// "about 41%".
+pub fn about_share(of: f64) -> String {
+    let text = share(of);
+    match text.starts_with("under") {
+        true => text,
+        false => format!("about {text}"),
+    }
+}
+
 /// "1st", "2nd", of harmonics.
 pub fn ordinal(n: u8) -> String {
     match n {

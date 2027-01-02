@@ -100,6 +100,17 @@ impl SketchTrain {
     }
 }
 
+impl SketchCall {
+    /// From the usual start to the usual end in the usual length, kHz per ms,
+    /// negative when the frequency falls. `None`: the book lacks one of them.
+    pub fn sweep_rate(&self) -> Option<f64> {
+        let of = |r: &Option<Range>| r.as_ref()?.value();
+        let (start, end) = (of(&self.start_khz)?, of(&self.end_khz)?);
+        let ms = of(&self.duration_ms).filter(|ms| *ms > 0.0)?;
+        Some((end - start) / ms)
+    }
+}
+
 /// Which kind of call a form describes. Search calls are the sketch's
 /// top-level calls; the others come from its `forms` list.
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Hash)]
@@ -235,6 +246,23 @@ impl<'a> Form<'a> {
     pub fn group_interval_s(&self) -> Option<f64> {
         let ms = self.train?.group_interval_ms.as_ref()?.value()?;
         (ms > 0.0 && self.sequence().len() > 1).then_some(ms / 1000.0)
+    }
+
+    /// The usual time between search calls that follow each other evenly, ms.
+    pub fn even_interval(&self) -> Option<&'a Range> {
+        let is_even = self.kind == FormKind::Search && self.group_interval_s().is_none();
+        let interval = self.train?.interval_ms.as_ref()?;
+        (is_even && !self.is_ramp() && interval.value()? > 0.0).then_some(interval)
+    }
+
+    /// The share of the time that such calls take up: their usual length over the
+    /// usual interval.
+    pub fn duty_cycle(&self) -> Option<f64> {
+        let interval = self.even_interval()?.value()?;
+        let calls = self.sequence();
+        let lengths = calls.iter().map(|c| c.duration_ms.as_ref()?.value());
+        let mean = lengths.sum::<Option<f64>>()? / calls.len() as f64;
+        Some(mean / interval).filter(|share| *share < 1.0)
     }
 
     /// How long the whole sequence lasts, seconds.
@@ -865,6 +893,39 @@ mod tests {
         assert!(!l.cut_off);
         let l = layout(s.forms()[2], 10_000.0, 500.0);
         assert!(l.cut_off && l.calls.len() < 55);
+    }
+
+    #[test]
+    fn sweep_rate_and_duty_cycle_come_from_the_typical_figures() {
+        let mut s = sketch(Some(100.0), 6.0);
+        let one = |v| {
+            Some(Range {
+                min: None,
+                typical: Some(v),
+                max: None,
+            })
+        };
+        let duty = s.search().duty_cycle().unwrap();
+        assert!((duty - 0.06).abs() < 1e-9);
+        (s.calls[0].start_khz, s.calls[0].end_khz) = (one(60.0), one(42.0));
+        assert_eq!(s.calls[0].sweep_rate(), Some(-3.0));
+        s.calls[0].end_khz = None;
+        assert_eq!(s.calls[0].sweep_rate(), None);
+        let s = sketch(None, 6.0);
+        assert!(s.search().duty_cycle().is_none() && s.search().even_interval().is_none());
+    }
+
+    /// Worked out from figures of different sources, so they can be impossible.
+    #[test]
+    fn typical_sweeps_and_duty_cycles_of_the_book_are_possible() {
+        for s in all() {
+            for c in &s.calls {
+                let rate = c.sweep_rate().unwrap_or(0.0);
+                assert!((-150.0..=10.0).contains(&rate), "{}: {rate} kHz/ms", s.id);
+            }
+            let duty = s.search().duty_cycle().unwrap_or(0.01);
+            assert!((0.000_5..0.9).contains(&duty), "{}: {duty}", s.id);
+        }
     }
 
     #[test]

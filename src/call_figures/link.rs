@@ -16,6 +16,16 @@ use crate::state::AppState;
 use leptos::prelude::*;
 use std::sync::Arc;
 
+/// Medians of the calls that are like the open one, for what needs more than one call.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Medians {
+    pub interval_ms: Option<f64>,
+    /// kHz per ms, negative when the frequency falls.
+    pub sweep_rate: Option<f64>,
+    /// The share of the time that the calls take up.
+    pub duty_cycle: Option<f64>,
+}
+
 /// The call that is open in the Calls tab. Kept while another tab is shown.
 #[derive(Clone, Debug)]
 pub struct OpenCall {
@@ -26,6 +36,7 @@ pub struct OpenCall {
     /// Its number in the tab's list, from 1.
     pub number: usize,
     pub call: CallFigures,
+    pub medians: Medians,
 }
 
 /// The open call, when it is one of the open recording and can be compared with

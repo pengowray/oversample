@@ -1,4 +1,4 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Locator, type Page } from "@playwright/test";
 import { spawnSync } from "child_process";
 import fs from "fs";
 
@@ -359,6 +359,29 @@ test("a species is compared, and only for the recording it was chosen in", async
   await load(page, "other.wav", calls(0.4));
   await expect.poll(() => count(page)).toBe(3);
   await expect(panel(page).locator(".cf-compare")).toHaveCount(0);
+});
+
+test("a species' usual interval is beside the median, in both tabs", async ({ page }) => {
+  const fields: [string, string][] = [
+    ["Loc Position", "51.5 -0.12"],
+    ["Species Manual ID", "Pipistrellus pipistrellus"],
+  ];
+  await open(page, "london.wav", withGuano(calls(0.6), fields));
+  const own = panel(page).locator(".cf-species").filter({ hasText: "metadata" });
+  await own.click({ timeout: 30_000 });
+  const rows = (tab: Locator) => tab.locator(".cf-together tr");
+  const heading = await rows(panel(page)).first().locator("th").allInnerTexts();
+  expect(heading).toEqual(["Typical", "Median"]);
+  const interval = rows(panel(page)).filter({ hasText: "Interval, ms" });
+  await expect(interval.locator("td").last()).toHaveText(/^\d+(\.\d)?$/);
+  const median = await interval.locator("td").last().innerText();
+
+  await panel(page).getByRole("button", { name: "Open in Bat book" }).click();
+  const book = page.locator(".bat-book-panel");
+  const there = rows(book).filter({ hasText: "Interval, ms" });
+  await expect(there.locator("td").last()).toHaveText(median);
+  // The table has it, so the text below doesn't.
+  await expect(book).not.toContainText("Call interval");
 });
 
 test("the Calls tab and the Bat book tab have the same species", async ({ page }) => {

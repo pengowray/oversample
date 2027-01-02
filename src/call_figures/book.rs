@@ -281,7 +281,7 @@ pub enum Against {
 /// Nearly all in the book end lower.
 const CLOSING_SWEEP: f32 = 0.97;
 
-fn is_constant(species: &CallSketch) -> bool {
+pub(crate) fn is_constant(species: &CallSketch) -> bool {
     matches!(species.call_type.as_str(), "CF-FM" | "CF")
 }
 
